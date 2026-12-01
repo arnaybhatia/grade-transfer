@@ -23,6 +23,9 @@ function baseState(scheme, canvasRows) {
   const rosterTable = GB.makeTable(canvasRows, 1);
   return { rosterTable, roster: GB.analyzeCanvas(rosterTable), files: {}, excluded: {}, scheme };
 }
+/** Answer yes to an open question the way the page does: the answer is stored with what it was about. */
+function yes(st, key) { const is = GB.compute(st).issues.find(i => i.key === key); assert.ok(is, 'there is no question ' + key); st.scheme.acks[key] = GB.ackValue(is); }
+function yesAll(st) { for (let k = 0; k < 5; k++) { const w = GB.compute(st).issues.filter(i => i.level === 'warn'); if (!w.length) return; w.forEach(i => { st.scheme.acks[i.key] = GB.ackValue(i); }); } }
 function sampleState() {
   const d = GB.sampleData();
   const st = baseState(GB.templateScheme(), d.canvas);
@@ -149,15 +152,16 @@ test('questions: every unknown blocks until answered', () => {
   let res = GB.compute(st);
   const keysOf = lvl => res.issues.filter(i => i.level === lvl).map(i => i.key).sort();
   assert.deepStrictEqual(keysOf('block'), ['bump-lowest', 'unmatched:gs', 'unmatched:jam'].sort());
-  assert.ok(keysOf('info').indexOf('missing:gs') >= 0 && keysOf('info').indexOf('missing:final') >= 0, 'a student with no row is counted as zero and reported');
+  assert.ok(keysOf('warn').indexOf('missing:gs:1:2') >= 0, 'a zero for a student, in a file that also has rows matching nobody, must be confirmed');
+  assert.ok(keysOf('info').indexOf('missing:final') >= 0, 'with no stray rows a note is enough');
   assert.ok(!res.ready);
   // answer them
   res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
   res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
   res = GB.compute(st);
   assert.deepStrictEqual(keysOf('block'), ['bump-lowest'], 'now it asks about lifting the lowest letter');
-  assert.deepStrictEqual(keysOf('warn'), ['eletter:course letter (with bonus) (1008)', 'test-student']);
-  st.scheme.bonus.rule.bumpLowest = true; st.excluded[72] = true; st.scheme.acks['eletter:course letter (with bonus) (1008)'] = true;
+  assert.deepStrictEqual(keysOf('warn'), ['eletter:course letter (with bonus) (1008)', 'missing:gs:1:2', 'missing:jam:28:1', 'test-student']);
+  st.scheme.bonus.rule.bumpLowest = true; st.excluded[72] = true; yes(st, 'eletter:course letter (with bonus) (1008)'); yes(st, 'missing:gs:1:2'); yes(st, 'missing:jam:28:1');
   res = GB.compute(st);
   assert.strictEqual(res.blocking, 0); assert.strictEqual(res.toConfirm, 0); assert.ok(res.ready);
 });
@@ -168,7 +172,8 @@ function readySample() {
   res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
   res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
   st.scheme.slots[0].missingPolicy = 'zero'; st.scheme.slots[1].missingPolicy = 'zero';
-  st.scheme.bonus.rule.bumpLowest = true; st.excluded[72] = true; st.scheme.acks['eletter:course letter (with bonus) (1008)'] = true;
+  st.scheme.bonus.rule.bumpLowest = true; st.excluded[72] = true;
+  yesAll(st);                                                    // confirm everything that asks for a yes
   return { st, d, res: GB.compute(st) };
 }
 
@@ -275,7 +280,7 @@ test('guards: bad cells, duplicate rows, lost columns, weights, cycles, scale or
   const blocks = () => GB.compute(st).issues.filter(i => i.level === 'block').map(i => i.key).sort();
   assert.deepStrictEqual(blocks(), ['bad:s1:hw', 'dup:s1']);
   assert.strictEqual(GB.compute(st).students[0].percent, null, 'an unreadable cell never becomes a grade silently');
-  st.scheme.acks['bad:s1:hw'] = true;
+  yes(st, 'bad:s1:hw');
   st.scheme.slots[0].dupPolicy = 'last';
   let res = GB.compute(st);
   assert.deepStrictEqual(blocks(), []);
@@ -394,7 +399,7 @@ test('partial: without the final exam file, the other parts and their columns ar
   let res = GB.compute(st);
   res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
   res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
-  st.scheme.slots[0].missingPolicy = 'zero'; st.excluded[72] = true; st.scheme.bonus.rule.bumpLowest = true;
+  st.scheme.slots[0].missingPolicy = 'zero'; st.excluded[72] = true; st.scheme.bonus.rule.bumpLowest = true; yes(st, 'missing:gs:1:2'); yes(st, 'missing:jam:28:1');
   delete st.files.final;                                            // the final has not happened yet
   res = GB.compute(st);
   assert.ok(!res.ready && !res.gradeOk);
@@ -417,7 +422,9 @@ test('partial: without the final exam file, the other parts and their columns ar
     assert.strictEqual(r[8] + r[11] + r[13], '', 'columns that are waiting keep what Canvas had');
   });
   // counting the missing final as 0 fills every column, the way a spreadsheet with an empty final would
-  st.scheme.slots[1].absentPolicy = 'zero'; st.scheme.acks['eletter:course letter (with bonus) (1008)'] = true;
+  st.scheme.slots[1].absentPolicy = 'zero'; yes(st, 'eletter:course letter (with bonus) (1008)');
+  assert.deepStrictEqual(GB.compute(st).issues.filter(i => i.level === 'warn').map(i => i.key), ['absent:final'], 'zeros for a graded file are a decision that has to be confirmed');
+  yes(st, 'absent:final');
   const z = GB.compute(st);
   assert.ok(z.ready && z.gradeOk, JSON.stringify(z.issues.filter(i => i.level !== 'info').map(i => i.key)));
   assert.ok(z.issues.some(i => i.key === 'absent:final' && i.level === 'info'));
@@ -519,7 +526,7 @@ test('hostile: numbers that overflow are not numbers', () => {
 });
 
 test('hostile: formula-looking or overflowing score cells block, and never become a grade', () => {
-  for (const cell of ['Max(100,score)', '=MAX(100,A1)', '=100', '=1+1', '=HYPERLINK("http://x","y")', '1e999', '100%', '1,000', '0x64', 'Infinity', 'NaN', '@SUM(A1:A9)', '+cmd|calc']) {
+  for (const cell of ['Max(100,score)', '=MAX(100,A1)', '=100', '=1+1', '=HYPERLINK("http://x","y")', '1e999', '100%%', '=100%', '1,000', '0x64', 'Infinity', 'NaN', '@SUM(A1:A9)', '+cmd|calc']) {
     const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', cell], ['2', '7']]);
     const r = GB.compute(st);
     assert.deepStrictEqual(blocksOf(r), ['bad:s1:hw'], cell);
@@ -536,7 +543,7 @@ test('hostile: negative scores and scores above the maximum must be confirmed', 
   let r = GB.compute(st);
   assert.deepStrictEqual(warnsOf(r), ['neg:HW:1', 'overcell:HW:1']);
   assert.ok(!r.ready, 'not ready until someone has looked');
-  st.scheme.acks['neg:HW:1'] = true; st.scheme.acks['overcell:HW:1'] = true;
+  yes(st, 'neg:HW:1'); yes(st, 'overcell:HW:1');
   r = GB.compute(st);
   assert.ok(r.ready); close(r.students[0].percent, 1000000); close(r.students[1].percent, -500);
   assert.strictEqual(r.students[0].letter, 'A'); assert.strictEqual(r.students[1].letter, 'F');
@@ -579,7 +586,7 @@ test('hostile: formula-like names are flagged, and neutralised in the results fi
   const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '9'], ['2', '4'], ['3', '6']], canvas);
   let r = GB.compute(st);
   assert.deepStrictEqual(warnsOf(r), ['formula-text:2'], 'two students; a plain number like -12 is not a formula');
-  st.scheme.acks['formula-text:2'] = true;
+  yes(st, 'formula-text:2');
   r = GB.compute(st);
   const rec = GB.parseDelimited(GB.buildResultsCSV(st, r)).rows;
   assert.strictEqual(rec[1][0], "'=HYPERLINK(\"http://x\",\"click\")"); assert.strictEqual(rec[1][4], "'@SUM(1)");
@@ -670,7 +677,7 @@ test('compat: a setup file from every released version opens and grades the clas
     assert.deepStrictEqual(blocksOf(res), ['unmatched:gs', 'unmatched:jam'], sha + ': only this term\'s data questions are open');
     res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
     res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
-    warnsOf(GB.compute(st)).forEach(k => { st.scheme.acks[k] = true; });
+    yesAll(st);
     res = GB.compute(st);
     assert.ok(res.ready, sha + ' ' + JSON.stringify(res.issues.filter(i => i.level !== 'info').map(i => i.key)));
     sameAsExpected(res, 'setup ' + sha);
@@ -686,7 +693,14 @@ test('compat: work files and autosaved sessions from released versions reopen wi
     assert.deepStrictEqual(Object.keys(x.files), ['gs', 'final', 'sec', 'jam'], name);
     assert.deepStrictEqual(x.excluded, { 72: true }, name);
     assert.strictEqual(Object.keys(x.files.gs.manual).length, 2, name + ': rows marked as not in the class are remembered');
-    const res = GB.compute(stateFromSession(x));
+    const st = stateFromSession(x);
+    let res = GB.compute(st);
+    // Sessions saved before v1.6 never confirmed the zero of the student with no row. They reopen with that one
+    // question and nothing else. Sessions saved later already carry the answer.
+    const open = res.issues.filter(i => i.level !== 'info').map(i => i.level + ' ' + i.key).sort();
+    assert.deepStrictEqual(open, ['warn missing:gs:1:2', 'warn missing:jam:28:1'], name + ': only the two safety questions that older versions did not ask');
+    yesAll(st);
+    res = GB.compute(st);
     assert.ok(res.ready, name + ' ' + JSON.stringify(res.issues.filter(i => i.level !== 'info').map(i => i.key)));
     assert.strictEqual(res.stats.graded, 72, name);
     sameAsExpected(res, name);
@@ -765,12 +779,890 @@ test('not done yet: a missing file leaves placeholders instead of zeros', () => 
   });
   // counting it as 0 instead is still possible, and is a different result
   st.scheme.slots[1].absentPolicy = 'zero';
+  yesAll(st);
   const z = GB.compute(st);
   assert.ok(z.ready && !z.readyExceptNotDone && z.students[1].percent != null);
   // when the file arrives, the choice no longer matters
   const full = readySample(); full.st.scheme.slots[1].absentPolicy = 'pending';
   const done = GB.compute(full.st);
   assert.ok(done.ready && !done.issues.some(i => i.key === 'absent:final')); sameAsExpected(done, 'final added');
+});
+
+/* ---------- findings of the independent review: each one must stay fixed ---------- */
+const CANVAS3 = [['Student', 'ID', 'SIS User ID', 'SIS Login ID'], ['    Points Possible', '', '', ''], ['Smith, John', '1', '11', 'jsmith'], ['Smith, Jane', '2', '22', 'jsmith2'], ['Poe, Ann', '3', '33', 'apoe']];
+
+test('review F1: a match on the part of an email before the @ is never treated as exact', () => {
+  // Jane uses a personal address whose first part happens to be John's login
+  const sheet = [['Name', 'Email', 'hw', 'hw - Max Points'], ['Jane', 'jsmith@gmail.com', '95', '100'], ['Ann', 'apoe@school.edu', '70', '100']];
+  const st = tiny([part('HW', 'hw', 100, null)], sheet, CANVAS3);
+  st.scheme.slots[0].keyHeaders = ['Email']; st.scheme.slots[0].keyField = 'sisLoginId';
+  const r = GB.compute(st);
+  assert.ok(!r.ready, 'it must not say Ready');
+  assert.strictEqual(r.links.s1.viaLoose, 2, 'both rows matched only by the part before the @');
+  const w = r.issues.find(i => i.key.indexOf('loose:s1') === 0);
+  assert.ok(w && w.level === 'warn', 'and that has to be confirmed: ' + JSON.stringify(r.issues.map(i => i.level + ' ' + i.key)));
+  // an identical value is still an exact match and needs no confirmation
+  const st2 = tiny([part('HW', 'hw', 100, null)], [['Login', 'hw', 'hw - Max Points'], ['JSMITH2', '95', '100'], ['apoe', '70', '100'], ['jsmith', '60', '100']], CANVAS3);
+  const r2 = GB.compute(st2);
+  assert.strictEqual(r2.links.s1.viaLoose, 0); assert.ok(!r2.issues.some(i => i.key.indexOf('loose:') === 0));
+  assert.deepStrictEqual(r2.students.map(x => x.percent), [60, 95, 70]);
+  // when choosing columns by itself, the page prefers identical values over email prefixes
+  const best = GB.suggestKey(GB.analyzeCanvas(GB.makeTable(CANVAS3, 1)), GB.makeTable([['SID', 'Email', 'hw'], ['jsmith', 'a@x.edu', '1'], ['jsmith2', 'jsmith@gmail.com', '2'], ['apoe', 'apoe@x.edu', '3']], 1))[0];
+  assert.deepStrictEqual([best.keyCols, best.field], [[0], 'sisLoginId']);
+});
+
+test('review F2: students who would get 0 while rows of the same file match nobody must be confirmed', () => {
+  // "Bob Smith" in the file is "Smith, Robert" in Canvas: the row matches nobody and Robert has no row
+  const canvas = [['Student', 'ID'], ['    Points Possible', ''], ['Smith, Robert', '1'], ['Poe, Ann', '2']];
+  const st = tiny([part('HW', 'hw', 100, null)], [['Name', 'hw', 'hw - Max Points'], ['Bob Smith', '90', '100'], ['Ann Poe', '70', '100']], canvas);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), ['unmatched:s1']);
+  st.files.s1.manual[r.links.s1.unmatched[0]] = -1;              // "Mark all as not in this class"
+  r = GB.compute(st);
+  const w = r.issues.find(i => i.key.indexOf('missing:s1') === 0);
+  assert.ok(w && w.level === 'warn' && w.students.length === 1, 'the zero for Robert must be confirmed: ' + JSON.stringify(r.issues.map(i => i.level + ' ' + i.key)));
+  assert.ok(!r.ready);
+  st.scheme.acks[w.key] = GB.ackValue(w);
+  r = GB.compute(st);
+  assert.ok(r.ready); assert.strictEqual(r.students[0].percent, 0);
+  // with no stray rows in the file there is nothing ambiguous: a note is enough
+  const st2 = tiny([part('HW', 'hw', 100, null)], [['Name', 'hw', 'hw - Max Points'], ['Ann Poe', '70', '100']], canvas);
+  const r2 = GB.compute(st2);
+  assert.ok(r2.ready && r2.issues.some(i => i.key.indexOf('missing:s1') === 0 && i.level === 'info'));
+});
+
+test('review F3: a sheet whose first row looks like data is asked about, not read as column names', () => {
+  const st = tiny([part('HW', 'Column B', 100, 100)], [['jsmith', '95'], ['jsmith2', '80'], ['apoe', '70']], CANVAS3);
+  assert.ok(GB.headerLooksLikeData(st.files.s1.table, st.roster), 'the guessed header row holds a student login and a number');
+  const r = GB.compute(st);
+  assert.ok(blocksOf(r).indexOf('header:s1') >= 0, JSON.stringify(blocksOf(r)));
+  // answering "there is no header row" keeps every student
+  const table = GB.makeTable([['jsmith', '95'], ['jsmith2', '80'], ['apoe', '70']], 0);
+  st.files.s1 = { name: 's1', table, an: GB.analyzeSource(table), manual: {} };
+  st.scheme.slots[0].headerRow = 0; st.scheme.slots[0].keyHeaders = ['Column A']; st.scheme.slots[0].keyField = 'sisLoginId';
+  const r2 = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r2), []); assert.deepStrictEqual(r2.students.map(x => x.percent), [95, 80, 70]);
+  // a real header row is not questioned
+  assert.ok(!GB.headerLooksLikeData(GB.makeTable([['SID', 'hw'], ['jsmith', '95']]), st.roster));
+  assert.ok(!GB.headerLooksLikeData(GB.makeTable(GB.sampleData().gradescope), GB.analyzeCanvas(GB.makeTable(GB.sampleData().canvas, 1))));
+});
+
+test('review F4: the decimal places setting is checked', () => {
+  ['x', '2,5', '', null, -1, 7, 150, 1.5].forEach(v => {
+    const { st } = readySample(); st.scheme.exportDecimals = v;
+    let r;
+    assert.doesNotThrow(() => { r = GB.compute(st); }, 'decimals ' + JSON.stringify(v));
+    assert.ok(!r.ready && blocksOf(r).indexOf('edec') >= 0, 'decimals ' + JSON.stringify(v) + ' -> ' + JSON.stringify(blocksOf(r)));
+    assert.ok(!/NaN/.test(GB.buildCanvasCSV(st, r, r.readyColumns).csv));
+  });
+  const { st } = readySample(); st.scheme.exportDecimals = '3';
+  assert.ok(GB.compute(st).ready);
+});
+
+test('review F5: answers about one file do not carry over to the file that replaces it', () => {
+  const sc = GB.blankScheme();
+  sc.components = [part('HW', 'hw', 100), part('QZ', 'quiz', 0)]; sc.components[1].slot = 's2';
+  sc.slots.push({ id: 's2', label: 'Other' });
+  sc.bonus.items = [{ id: 'b1', name: 'x', type: 'lookup', slot: 's1', valueHeader: 'hw', cols: [], scale: 1 }];
+  sc.acks = { 'bad:s1:hw': true, 'neg:HW:1': true, 'overcell:HW:2': true, 'missing:s1:1:2': true, 'loose:s1:3': true, 'bneg:b1:1': true, 'dupcol:HW:hw': true, 'maxvaries:HW': true,
+    'bad:s2:quiz': true, 'neg:QZ:1': true, 'wsum:95': true, 'eletter:final': true };
+  GB.dropAnswersFor(sc, 's1');
+  assert.deepStrictEqual(Object.keys(sc.acks).sort(), ['bad:s2:quiz', 'eletter:final', 'neg:QZ:1', 'wsum:95'], 'only the answers about that file are forgotten');
+});
+
+test('review F6: a shown or exported percentage never rounds up across a cutoff the grade did not reach', () => {
+  const st = tiny([part('HW', 'hw', 100, 100000)], [['ID', 'hw'], ['1', '92996'], ['2', '93000'], ['3', '89999.9']],
+    [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2'], ['Three, S', '3']]);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(r.students.map(x => x.letter), ['A-', 'A', 'B+']);
+  assert.strictEqual(GB.shownPercent(st.scheme, r.students[0].percent, 2), '92.99', 'not 93');
+  assert.strictEqual(GB.shownPercent(st.scheme, r.students[1].percent, 2), '93');
+  assert.strictEqual(GB.shownPercent(st.scheme, r.students[2].percent, 2), '89.99', 'not 90');
+  assert.strictEqual(GB.shownPercent(st.scheme, r.students[0].percent, 0), '92');
+  const rows = GB.parseDelimited(GB.buildCanvasCSV(st, r).csv).rows;
+  assert.deepStrictEqual(rows.slice(2).map(x => x[2]), ['92.99', '93', '89.99'], 'the Canvas percentage agrees with the letter');
+  // when the instructor chose to round before lettering, the rounded value is the truth
+  st.scheme.rounding = { mode: 'round', decimals: 2 };
+  const r2 = GB.compute(st);
+  assert.strictEqual(r2.students[0].letter, 'A'); assert.strictEqual(GB.shownPercent(st.scheme, r2.students[0].percent, 2), '93');
+});
+
+test('review F7: a formula result outside 0 to 100% must be confirmed', () => {
+  const st = tiny([part('A', 'a', 0), part('B', 'b', 0), { id: 'S', name: 'Sum', type: 'formula', formula: 'A + B', weight: 100 }], [['ID', 'a', 'b'], ['1', '9', '10'], ['2', '4', '3']]);
+  const r = GB.compute(st);
+  assert.ok(!r.ready);
+  const w = r.issues.find(i => i.key.indexOf('frange:S') === 0);
+  assert.ok(w && w.level === 'warn' && w.students.length === 1, JSON.stringify(r.issues.map(i => i.level + ' ' + i.key)));
+  const st2 = tiny([part('A', 'a', 0), part('B', 'b', 0), { id: 'S', name: 'Diff', type: 'formula', formula: 'A - B', weight: 100 }], [['ID', 'a', 'b'], ['1', '9', '10'], ['2', '4', '3']]);
+  assert.ok(GB.compute(st2).issues.some(i => i.key.indexOf('frange:S') === 0), 'below zero too');
+  const st3 = tiny([part('A', 'a', 0), part('B', 'b', 0), { id: 'S', name: 'Avg', type: 'formula', formula: 'avg(A, B)', weight: 100 }], [['ID', 'a', 'b'], ['1', '9', '10'], ['2', '4', '3']]);
+  assert.ok(GB.compute(st3).ready);
+});
+
+test('review F8: "out of" together with "drop the lowest" is asked about, not silently ignored', () => {
+  const sc = GB.blankScheme();
+  sc.components = [{ id: 'Q', name: 'Quizzes', type: 'columns', slot: 's1', cols: [{ h: 'q1', max: 100 }, { h: 'q2', max: 100 }, { h: 'q3', max: 100 }], weight: 100, drop: 1, denom: 250 }];
+  sc.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  const st = baseState(sc, [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1']]);
+  load(st, 's1', [['ID', 'q1', 'q2', 'q3'], ['1', '100', '100', '0']]);
+  const r = GB.compute(st);
+  assert.ok(blocksOf(r).some(k => k.indexOf('denomdrop') === 0), JSON.stringify(blocksOf(r)));
+  assert.strictEqual(r.students[0].percent, null);
+});
+
+test('review F9: the Canvas file keeps blank lines and trailing empty columns of the export', () => {
+  const canvas = [['Student', 'ID', 'HW (5)', 'Notes', '', ''], ['    Points Possible', '', '10', '', '', ''], ['One, S', '1', '', 'keep me', '', ''], ['', '', '', '', '', ''], ['Two, S', '2', '', '', '', ''], []];
+  const sc = GB.blankScheme();
+  sc.components = [part('HW', 'hw', 100)];
+  sc.export = [{ name: 'HW (5)', c: 2, kind: 'percent', outOf: 10, isNew: false }, { name: 'Extra', kind: 'percent', outOf: 100, isNew: true }];
+  const st = baseState(sc, canvas);
+  load(st, 's1', [['ID', 'hw'], ['1', '9'], ['2', '4']]);
+  const r = GB.compute(st);
+  const rows = GB.parseDelimited(GB.buildCanvasCSV(st, r).csv).rows;
+  assert.deepStrictEqual(rows, [['Student', 'ID', 'HW (5)', 'Notes', '', '', 'Extra'], ['    Points Possible', '', '10', '', '', '', '100'], ['One, S', '1', '9', 'keep me', '', '', '90'],
+    ['', '', '', '', '', '', ''], ['Two, S', '2', '4', '', '', '', '40'], ['']]);
+});
+
+test('review F11: only a row with no school IDs is taken for the Canvas test student', () => {
+  const an = GB.analyzeCanvas(GB.makeTable([['Student', 'ID', 'SIS User ID', 'SIS Login ID'], ['    Points Possible', '', '', ''], ['Student, Test', '9', '', ''], ['Test, Student', '10', '555', 'stest']], 1));
+  assert.deepStrictEqual(an.students.map(x => x.isTest), [true, false], 'a real person called Student Test keeps their grade');
+});
+
+test('review: a setting this version does not know is reported, not silently switched off', () => {
+  const got = GB.readSetup({ slots: [{ id: 's1' }], components: [], bonus: { items: [], rule: { mode: 'tiered' } }, rounding: { mode: 'bankers' } });
+  assert.strictEqual(got.scheme.bonus.rule.mode, 'none'); assert.strictEqual(got.scheme.rounding.mode, 'none');
+  assert.ok(got.notes.length >= 2 && got.notes.some(n => /bonus/i.test(n)) && got.notes.some(n => /round/i.test(n)), JSON.stringify(got.notes));
+});
+
+test('review F13: percent cells are counted as the number shown and must be confirmed', () => {
+  // what the Excel reader needs to know: which number formats are percentages, and what Excel shows for them
+  assert.ok(GB.isPercentFormat(9) && GB.isPercentFormat('10') && GB.isPercentFormat(164, '0.0%') && GB.isPercentFormat(165, '0%;[Red]-0%'));
+  assert.ok(!GB.isPercentFormat(0) && !GB.isPercentFormat(2) && !GB.isPercentFormat(164, '0.00') && !GB.isPercentFormat(165, '0 "% done"') && !GB.isPercentFormat(166, '0\\%') && !GB.isPercentFormat(167, undefined));
+  assert.deepStrictEqual([0.85, 0.855, 1, 0, 0.07, 0.29, 1.1, 0.333].map(GB.percentText), ['85%', '85.5%', '100%', '0%', '7%', '29%', '110%', '33.3%']);
+  assert.deepStrictEqual(['85%', ' 85.5 % ', '-5%', '.5%', '85', '%', '85%%', '=85%', '1e3%', 'abc%', ''].map(GB.pct), [85, 85.5, -5, 0.5, null, null, null, null, null, null, null]);
+  // a column written as percentages is offered as a score column, counted as the number shown, and asked about
+  const sheet = [['Login', 'hw'], ['jsmith', '85%'], ['jsmith2', '100%'], ['apoe', '70']];
+  const st = tiny([part('HW', 'hw', 100, 100)], sheet, CANVAS3);
+  assert.ok(st.files.s1.an.byHeader.hw.score, 'the column counts as a score column');
+  let r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), [], 'it is not treated as text');
+  assert.deepStrictEqual(r.students.map(x => x.percent), [85, 100, 70]);
+  assert.deepStrictEqual(warnsOf(r), ['pct:s1:2:hw']);
+  assert.ok(!r.ready, 'the download waits for the confirmation');
+  yes(st, 'pct:s1:2:hw');
+  r = GB.compute(st);
+  assert.ok(r.ready);
+  GB.dropAnswersFor(st.scheme, 's1');
+  assert.deepStrictEqual(Object.keys(st.scheme.acks), [], 'and the answer is forgotten when the file is replaced');
+  // a percentage is a share of what the column is out of, whatever that is
+  const st2 = tiny([part('HW', 'hw', 100, 35)], [['Login', 'hw'], ['jsmith', '80%'], ['jsmith2', '20%'], ['apoe', '28']], CANVAS3);
+  const r2 = GB.compute(st2);
+  assert.deepStrictEqual(warnsOf(r2), ['pct:s1:2:hw']);
+  [80, 20, 80].forEach((want, i) => close(r2.students[i].percent, want));
+  assert.ok(/"80%" of 35 is 28 points/.test(r2.issues.find(i => i.key === 'pct:s1:2:hw').detail), r2.issues.find(i => i.key === 'pct:s1:2:hw').detail);
+  // more than 100% is above the maximum and is asked about like any other score above the maximum
+  const st4 = tiny([part('HW', 'hw', 100, 35)], [['Login', 'hw'], ['jsmith', '110%'], ['jsmith2', '20%'], ['apoe', '28']], CANVAS3);
+  assert.deepStrictEqual(warnsOf(GB.compute(st4)), ['overcell:HW:1', 'pct:s1:2:hw']);
+  // a bonus value has nothing to be a percentage of, so it is not read at all
+  const st5 = tiny([part('HW', 'hw', 100, 100)], [['Login', 'hw', 'extra'], ['jsmith', '90', '5%'], ['jsmith2', '80', '2'], ['apoe', '70', '']], CANVAS3);
+  st5.scheme.bonus.items = [{ id: 'b1', name: 'extra', type: 'lookup', slot: 's1', valueHeader: 'extra', cols: [], scale: 1 }];
+  const r5 = GB.compute(st5);
+  assert.deepStrictEqual(warnsOf(r5), []); assert.deepStrictEqual(blocksOf(r5), ['bad:s1:extra'], 'it is not guessed at');
+  assert.ok(/what the column is out of/.test(r5.issues.find(i => i.key === 'bad:s1:extra').detail));
+  assert.strictEqual(r5.students[0].bonus.total, null);
+  // things that only look like a percentage still block
+  const st3 = tiny([part('HW', 'hw', 100, 100)], [['Login', 'hw'], ['jsmith', '=85%'], ['jsmith2', '85%%'], ['apoe', '30']], CANVAS3);
+  assert.deepStrictEqual(blocksOf(GB.compute(st3)), ['bad:s1:hw']);
+});
+
+/* ---------- findings of the second review ---------- */
+const CANVAS4 = CANVAS3.concat([['Roe, Bo', '4', '44', 'broe']]);
+const bonusState = (sheet2, item) => {
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '9'], ['2', '9']]);
+  st.scheme.slots.push({ id: 's2', label: 'Bonus sheet', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: null });
+  if (sheet2) load(st, 's2', sheet2);
+  st.scheme.bonus.items = [Object.assign({ id: 'b1', name: 'Extra', slot: 's2', cols: [], valueHeader: null, distinctHeader: null, scale: 1 }, item)];
+  st.scheme.bonus.rule = { mode: 'step', op: '>=', threshold: 5, steps: 1, bumpLowest: true, pointsPer: null, cap: null };
+  return st;
+};
+
+test('review 2.1: a student who gets no bonus while a row of the bonus sheet matches nobody must be confirmed', () => {
+  for (const item of [{ type: 'lookup', valueHeader: 'pts' }, { type: 'columns', cols: ['pts'] }, { type: 'count' }]) {
+    const st = bonusState([['Name', 'pts'], ['One S', '6'], ['Twoo S', '9']], item);      // "Twoo S" is Two S with a typo
+    let r = GB.compute(st);
+    assert.deepStrictEqual(blocksOf(r), ['unmatched:s2'], item.type);
+    st.files.s2.manual[r.links.s2.unmatched[0]] = -1;                                        // "Not in this class", one row, no dialog
+    r = GB.compute(st);
+    assert.deepStrictEqual(warnsOf(r), ['missing:s2:1:1'], item.type + ': the lost bonus has to be confirmed');
+    assert.ok(!r.ready);
+    yes(st, 'missing:s2:1:1');
+    assert.ok(GB.compute(st).ready, item.type);
+  }
+  // nobody misses out and nothing is stray: no question
+  const ok = bonusState([['Name', 'pts'], ['One S', '6'], ['Two S', '9']], { type: 'lookup', valueHeader: 'pts' });
+  assert.ok(GB.compute(ok).ready);
+  // students without a row and no stray rows (an ordinary sign-in sheet): no question either
+  const quiet = bonusState([['Name', 'pts'], ['One S', '6']], { type: 'lookup', valueHeader: 'pts' });
+  assert.ok(GB.compute(quiet).ready);
+});
+
+test('review 2.2: a part that comes out above 100% is asked about, and a percentage with nothing to be a share of is not read', () => {
+  const P = { id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'a', max: null }, { h: 'b', max: null }], weight: 100, drop: 0, denom: 20 };
+  const st = tiny([P], [['ID', 'a', 'b'], ['1', '15', '15'], ['2', '5', '5']]);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['crange:P:1']); assert.ok(!r.ready, '150% is not sent without a yes');
+  yes(st, 'crange:P:1');
+  assert.ok(GB.compute(st).ready);
+  // the yes was for that student and that value: another student going over asks again
+  st.files.s1.table.body[1][1] = '18';
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crange:P:2']);
+  // an over-the-maximum cell already has its own question; it is not asked twice
+  const st2 = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '12'], ['2', '7']]);
+  assert.deepStrictEqual(warnsOf(GB.compute(st2)), ['overcell:HW:1']);
+  // "85%" in a column with no maximum
+  const st3 = tiny([JSON.parse(JSON.stringify(P))], [['ID', 'a', 'b'], ['1', '85%', '5'], ['2', '5', '5']]);
+  const r3 = GB.compute(st3);
+  assert.deepStrictEqual(blocksOf(r3), ['bad:s1:a']); assert.strictEqual(r3.students[0].percent, null);
+});
+
+test('review 2.3: a yes about how a Canvas column is scaled belongs to that column and those numbers', () => {
+  const canvas = [['Student', 'ID', 'A (1)', 'B (2)'], ['    Points Possible', '', '50', '20'], ['One, S', '1', '', ''], ['Two, S', '2', '', '']];
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '7'], ['2', '8']], canvas);
+  st.scheme.export = [{ name: 'A (1)', c: 2, kind: 'percent', outOf: 100, canvasPoints: 50 }];
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['eoutdiff:a (1)']);
+  yesAll(st);
+  assert.ok(GB.compute(st).ready);
+  st.scheme.export = [{ name: 'B (2)', c: 3, kind: 'percent', outOf: 100, canvasPoints: 20 }];      // A set to "Leave unchanged", B mapped: same position in the list
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['eoutdiff:b (2)'], 'the other column is asked about');
+  st.scheme.export = [{ name: 'A (1)', c: 2, kind: 'percent', outOf: 200, canvasPoints: 50 }];
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['eoutdiff:a (1)'], 'and so is a different scaling of the same column');
+});
+
+test('review 2.4: which duplicate row counts is asked again for a new file and for a setup opened next term', () => {
+  const sc = GB.blankScheme();
+  sc.components = [part('HW', 'hw', 100)]; sc.slots[0].dupPolicy = 'sum';
+  GB.dropAnswersFor(sc, 's1');
+  assert.strictEqual(sc.slots[0].dupPolicy, null);
+  sc.slots[0].dupPolicy = 'sum';
+  assert.strictEqual(GB.readSetup(GB.packSetup(sc)).scheme.slots[0].dupPolicy, null, 'a setup does not carry the answer');
+  assert.strictEqual(GB.readSetup(sc, { keepAnswers: true }).scheme.slots[0].dupPolicy, 'sum', 'reopened work does');
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '3'], ['1', '4'], ['2', '7']]);
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['dup:s1']);
+});
+
+test('review 2.5: a yes stops counting when a different student, cell or number is involved, even with the same count', () => {
+  // score above the maximum: first student 1, then student 2
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw', 'hw2'], ['1', '12', '5'], ['2', '5', '12']]);
+  yes(st, 'overcell:HW:1');
+  assert.ok(GB.compute(st).ready);
+  st.scheme.components[0].cols[0].h = 'hw2';
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['overcell:HW:1'], 'same count, different student');
+  // max points that differ between rows: a second such column is a new question
+  const mv = tiny([{ id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'a', max: null }], weight: 100, drop: 0, denom: null }],
+    [['ID', 'a', 'a - Max Points', 'b', 'b - Max Points'], ['1', '5', '10', '5', '10'], ['2', '5', '10', '5', '40'], ['2x', '5', '20', '5', '10']]);
+  mv.files.s1.manual[2] = -1;
+  let r = GB.compute(mv);
+  assert.ok(warnsOf(r).indexOf('maxvaries:HW') >= 0, JSON.stringify(warnsOf(r)));
+  yesAll(mv);
+  assert.deepStrictEqual(warnsOf(GB.compute(mv)), []);
+  mv.scheme.components[0].cols.push({ h: 'b', max: null });
+  assert.ok(warnsOf(GB.compute(mv)).indexOf('maxvaries:HW') >= 0, 'the yes was about column a only');
+  // students who get 0 from a file with stray rows: two students, then two other students
+  const ms = tiny([part('HW', 'hw', 100)], [['Login', 'hw'], ['jsmith', '9'], ['nobody', '5']], CANVAS4);
+  ms.files.s1.manual[1] = -1; ms.excluded[2] = true;
+  yes(ms, 'missing:s1:2:1');
+  assert.ok(GB.compute(ms).ready);
+  delete ms.excluded[2]; ms.excluded[3] = true;
+  assert.deepStrictEqual(warnsOf(GB.compute(ms)), ['missing:s1:2:1'], 'same numbers, a different student');
+  // an answer saved by an older version (plain true) does not cover a question that now carries its situation
+  ms.scheme.acks['missing:s1:2:1'] = true;
+  assert.deepStrictEqual(warnsOf(GB.compute(ms)), ['missing:s1:2:1']);
+});
+
+test('review 2.5b: "count those cells as zero" covers exactly the cells it was given for', () => {
+  const st = tiny([part('HW', 'hw', 100)], [['Login', 'hw'], ['jsmith', 'EX'], ['jsmith2', '8'], ['zzz', 'ABS']], CANVAS3);
+  st.files.s1.manual[2] = -1;                                   // the stray row is not in the class
+  let r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), ['bad:s1:hw']);
+  const q = r.issues.find(i => i.key === 'bad:s1:hw');
+  st.scheme.acks[q.key] = GB.ackValue(q);                       // count that one cell as zero
+  yesAll(st);
+  r = GB.compute(st);
+  assert.ok(r.ready); assert.strictEqual(r.students[0].percent, 0);
+  st.files.s1.manual[2] = 2;                                    // the stray row is Ann after all, and her cell says ABS
+  r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), ['bad:s1:hw'], 'a second bad cell was never agreed to');
+  assert.strictEqual(r.students[2].percent, null, 'so it is not quietly counted as zero');
+  assert.strictEqual(r.students[0].percent, null);
+  assert.ok(/2 cell/.test(r.issues.find(i => i.key === 'bad:s1:hw').title));
+  // an answer from an older version (plain true) is asked again once
+  st.scheme.acks['bad:s1:hw'] = true;
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['bad:s1:hw']);
+});
+
+test('review 2.7: a new column cannot take the name of a Canvas column, and letters into a new column are asked about', () => {
+  const canvas = [['Student', 'ID', 'Homework (1001)'], ['    Points Possible', '', '30'], ['One, S', '1', ''], ['Two, S', '2', '']];
+  for (const name of ['Homework (1001)', 'homework', 'Homework (77)', ' HOMEWORK ']) {
+    const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '7'], ['2', '8']], canvas);
+    st.scheme.export = [{ name, kind: 'percent', outOf: 100, isNew: true }];
+    assert.deepStrictEqual(blocksOf(GB.compute(st)), ['eclash:0'], name);
+  }
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '7'], ['2', '8']], canvas);
+  st.scheme.export = [{ name: 'Course letter', kind: 'letter', isNew: true }];
+  const r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), []); assert.deepStrictEqual(warnsOf(r), ['eletter:course letter']);
+  assert.ok(/points column/.test(r.issues.find(i => i.key === 'eletter:course letter').detail));
+});
+
+test('review 2.8: a bonus that adds up columns works when its file is counted as 0', () => {
+  for (const type of ['columns', 'lookup', 'count']) {
+    const st = bonusState(null, { type, cols: ['x'], valueHeader: 'x' });
+    st.scheme.slots[1].absentPolicy = 'zero';
+    let r;
+    assert.doesNotThrow(() => { r = GB.compute(st); }, type);
+    assert.deepStrictEqual(blocksOf(r), [], type);
+    assert.deepStrictEqual(r.students.map(x => x.bonus.total), [0, 0], type);
+    assert.ok(r.ready, type);
+  }
+});
+
+test('review 2.9: dropping the lowest of scores that are out of different amounts is asked about', () => {
+  const P = max1 => ({ id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: max1 }, { h: 'h2', max: 100 }, { h: 'h3', max: 100 }], weight: 100, drop: 1, denom: null });
+  const sheet = [['ID', 'h1', 'h2', 'h3'], ['1', '0', '50', '100'], ['2', '1', '90', '80']];
+  const st = tiny([P(1)], sheet);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['dropmix:P']);
+  assert.deepStrictEqual(r.students[0].comps.P.dropped, ['h1'], 'the lowest percentage is the one dropped');
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([P(100)], sheet))), [], 'equal maximums: nothing to ask');
+});
+
+test('review 2.11: a row with cells to the right of the last column name is asked about', () => {
+  const rows = GB.parseDelimited('ID,Comment,hw1,hw2\n1,ok,9,10\n2,late, sorry,2,9\n').rows;
+  assert.deepStrictEqual(GB.makeTable(rows, 1).wideRows, [3]);
+  const P = { id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'hw1', max: 10 }, { h: 'hw2', max: 10 }], weight: 100, drop: 0, denom: null };
+  const st = tiny([P], rows);
+  const r = GB.compute(st);
+  assert.ok(blocksOf(r).indexOf('bad:s1:hw1') >= 0 || warnsOf(r).indexOf('wide:s1') >= 0);
+  assert.ok(warnsOf(r).indexOf('wide:s1') >= 0, JSON.stringify(r.issues.map(i => i.level + ' ' + i.key)));
+  assert.ok(!r.ready);
+  assert.deepStrictEqual(GB.makeTable(GB.sampleData().gradescope, null).wideRows, []);
+  assert.deepStrictEqual(GB.makeTable(GB.sampleData().canvas, 1).wideRows, []);
+});
+
+test('review 2.12: a saved Canvas column is not re-linked by name when two columns have that name', () => {
+  const mk = heads => GB.analyzeCanvas(GB.makeTable([['Student', 'ID'].concat(heads), ['    Points Possible', ''].concat(heads.map(() => '10')), ['One, S', '1'].concat(heads.map(() => ''))], 1));
+  const sc = GB.blankScheme();
+  sc.export = [{ name: 'Quiz 1 (999)', c: 7, kind: 'percent', outOf: 10 }];
+  GB.relinkExport(sc, mk(['Quiz 1 (111)', 'Quiz 1 (222)']));
+  assert.strictEqual(sc.export[0].c, null, 'ambiguous: the page asks');
+  sc.export = [{ name: 'Quiz 1 (999)', c: 7, kind: 'percent', outOf: 10 }];
+  GB.relinkExport(sc, mk(['Quiz 1 (111)', 'Quiz 2 (222)']));
+  assert.deepStrictEqual([sc.export[0].c, sc.export[0].name], [2, 'Quiz 1 (111)']);
+  sc.export = [{ name: 'Quiz 1 (222)', c: 7, kind: 'percent', outOf: 10 }];
+  GB.relinkExport(sc, mk(['Quiz 1 (111)', 'Quiz 1 (222)']));
+  assert.strictEqual(sc.export[0].c, 3, 'an exact header still links');
+});
+
+test('review 2.13: smaller settings are checked too', () => {
+  let { st } = readySample();
+  st.scheme.rounding = { mode: 'round', decimals: 0.5 };
+  assert.ok(blocksOf(GB.compute(st)).indexOf('round-dec') >= 0);
+  ({ st } = readySample());
+  st.scheme.bonus.items[0].scale = -1;
+  assert.ok(warnsOf(GB.compute(st)).some(k => k.indexOf('bscaleneg:') === 0));
+  ({ st } = readySample());
+  st.scheme.scale[0].letter = ' A ';
+  const r = GB.compute(st);
+  assert.ok(r.students.every(x => x.letter === x.letter.trim() && x.finalLetter === x.finalLetter.trim()));
+  assert.ok(r.students.some(x => x.finalLetter === 'A'));
+  // a setup file carries rules, never answers
+  ({ st } = readySample());
+  assert.ok(Object.keys(st.scheme.acks).length > 0);
+  assert.deepStrictEqual(GB.packSetup(st.scheme).acks, {});
+});
+
+/* ---------- findings of the third review ---------- */
+test('review 3.1: only a question about a file that grades come from may offer to leave students out of the upload', () => {
+  const st = bonusState([['Name', 'pts'], ['One S', '6'], ['Twoo S', '9']], { type: 'count' });
+  st.files.s2.manual[1] = -1;
+  const q = GB.compute(st).issues.find(i => i.key.indexOf('missing:s2') === 0);
+  assert.ok(q && q.level === 'warn' && q.graded === false, 'a sign-in sheet never removes anyone from the course grade upload');
+  const g = tiny([part('HW', 'hw', 100)], [['Login', 'hw'], ['jsmith', '9'], ['nobody', '5']], CANVAS3);
+  g.files.s1.manual[1] = -1;
+  assert.strictEqual(GB.compute(g).issues.find(i => i.key.indexOf('missing:s1') === 0).graded, true);
+  const info = tiny([part('HW', 'hw', 100)], [['Login', 'hw'], ['jsmith', '9']], CANVAS3);
+  assert.strictEqual(GB.compute(info).issues.find(i => i.key === 'missing:s1').graded, true);
+});
+
+test('review 3.2: a column set to something the bonus rule no longer produces is blocked, not written', () => {
+  const { st } = readySample();
+  const n = st.scheme.export.findIndex(e => e.kind === 'finalLetter');
+  assert.ok(GB.compute(st).ready);
+  st.scheme.bonus.rule.mode = 'none';
+  let r = GB.compute(st);
+  assert.ok(blocksOf(r).indexOf('ekind:' + n) >= 0, JSON.stringify(blocksOf(r)));
+  assert.ok(!r.columns[n].ready && r.readyColumns.indexOf(n) < 0, 'and it is not filled in');
+  st.scheme.bonus.rule.mode = 'step';
+  st.scheme.export[n].kind = 'finalPercent'; st.scheme.export[n].outOf = 100;
+  r = GB.compute(st);
+  assert.ok(blocksOf(r).indexOf('ekind:' + n) >= 0); assert.ok(r.readyColumns.indexOf(n) < 0);
+});
+
+test('review 3.3: with a typed "Out of", a part above 100% is asked about even when a cell question was answered', () => {
+  const P = { id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'a', max: 10 }, { h: 'b', max: 10 }], weight: 100, drop: 0, denom: 10 };
+  const st = tiny([P], [['ID', 'a', 'b'], ['1', '11', '10'], ['2', '4', '4']]);
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crange:HW:1', 'denomdiff:HW', 'overcell:HW:1']);
+  yes(st, 'overcell:HW:1');                                  // "yes, that 11 is extra credit"
+  const r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['crange:HW:1', 'denomdiff:HW'], '210% still has to be confirmed');
+  assert.ok(!r.ready);
+  const neg = tiny([Object.assign({}, P, { denom: 5 })], [['ID', 'a', 'b'], ['1', '-1', '10'], ['2', '2', '2']]);
+  yes(neg, 'neg:HW:1');
+  assert.deepStrictEqual(warnsOf(GB.compute(neg)), ['crange:HW:1', 'denomdiff:HW']);
+});
+
+test('review 3.4: an undecided rounding rule holds the percentage columns back, and never crashes or writes blanks', () => {
+  for (const dec of ['', 'abc', -1, 2.5, null]) {
+    const { st } = readySample();
+    st.scheme.rounding = { mode: 'round', decimals: dec };
+    let r;
+    assert.doesNotThrow(() => { r = GB.compute(st); }, 'decimals ' + JSON.stringify(dec));
+    assert.ok(blocksOf(r).indexOf('round-dec') >= 0, JSON.stringify(dec));
+    const pc = st.scheme.export.findIndex(e => e.kind === 'percent');
+    assert.ok(r.readyColumns.indexOf(pc) < 0, 'the percentage column waits: ' + JSON.stringify(dec));
+    let csv;
+    assert.doesNotThrow(() => { csv = GB.buildCanvasCSV(st, r, r.readyColumns).csv; });
+    assert.ok(!/NaN/.test(csv));
+  }
+  // a value that cannot be written is "not worked out", never an empty cell in a column that counts as ready
+  const { st } = readySample();
+  const pc = st.scheme.export.findIndex(e => e.kind === 'percent');
+  st.scheme.export[pc].outOf = Infinity;
+  const r = GB.compute(st);
+  assert.ok(r.readyColumns.indexOf(pc) < 0);
+  assert.strictEqual(GB.exportValue(st.scheme.export[pc], r.students[0], st.scheme), null);
+});
+
+test('review 3.6: a bonus cutoff that every student passes is asked about', () => {
+  const mk = (op, threshold) => { const st = bonusState([['Name', 'pts'], ['One S', '6'], ['Two S', '0']], { type: 'lookup', valueHeader: 'pts' }); st.scheme.bonus.rule.op = op; st.scheme.bonus.rule.threshold = threshold; return GB.compute(st); };
+  assert.deepStrictEqual(warnsOf(mk('>=', 0)), ['rule-low']);
+  assert.deepStrictEqual(warnsOf(mk('>', -1)), ['rule-low']);
+  assert.deepStrictEqual(warnsOf(mk('>', 0)), []);
+  assert.deepStrictEqual(warnsOf(mk('>=', 1)), []);
+});
+
+test('review 3.7: an assignment the instructor named like a Canvas total is still an ordinary column', () => {
+  const an = GB.analyzeCanvas(GB.makeTable([['Student', 'ID', 'Final Grade (123)', 'Current Points (124)', 'Final Grade', 'Current Score', 'Quiz Final Points'],
+    ['    Points Possible', '', '100', '50', '(read only)', '(read only)', '(read only)'], ['One, S', '1', '', '', 'A', '90', '5']], 1));
+  assert.deepStrictEqual(an.assignments.map(a => a.readOnly), [false, false, true, true, true]);
+  // without the "(read only)" marker, Canvas's own totals are still recognised by name, because they never carry an ID
+  const bare = GB.analyzeCanvas(GB.makeTable([['Student', 'ID', 'Final Grade (123)', 'Final Grade'], ['    Points Possible', '', '100', ''], ['One, S', '1', '', 'A']], 1));
+  assert.deepStrictEqual(bare.assignments.map(a => a.readOnly), [false, true]);
+});
+
+test('review 3.9: a Canvas column with no usable Points Possible has its scaling confirmed', () => {
+  const canvas = [['Student', 'ID', 'A (1)'], ['    Points Possible', '', ''], ['One, S', '1', ''], ['Two, S', '2', '']];
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '7'], ['2', '8']], canvas);
+  st.scheme.export = [{ name: 'A (1)', c: 2, kind: 'percent', outOf: 100, canvasPoints: null }];
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['epoints:a (1)']);
+  yesAll(st);
+  assert.ok(GB.compute(st).ready);
+  st.scheme.export[0].outOf = 50;
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['epoints:a (1)'], 'a different scaling is a different question');
+});
+
+test('review 3.11: a typed column maximum has to be a number', () => {
+  for (const bad of ['8,5', 'abc', '0', -3]) {
+    const P = { id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'a', max: bad }], weight: 100, drop: 0, denom: 10 };
+    const r = GB.compute(tiny([P], [['ID', 'a'], ['1', '9'], ['2', '4']]));
+    assert.ok(blocksOf(r).indexOf('colmax:0') >= 0, JSON.stringify(bad) + ' ' + JSON.stringify(blocksOf(r)));
+    assert.strictEqual(r.students[0].percent, null);
+  }
+});
+
+/* ---------- findings of the fourth review ---------- */
+test('review 4.1: a second row for one student, while another student has no row, must be confirmed', () => {
+  // "jsmith 88" is really Jane's row, typed with John's login
+  const st = tiny([part('HW', 'hw', 100, 100)], [['Login', 'hw'], ['jsmith', '91'], ['jsmith', '88'], ['apoe', '75']], CANVAS3);
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['dup:s1']);
+  st.scheme.slots[0].dupPolicy = 'max';
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['missing:s1:1:1'], 'Jane getting 0 is not just a note');
+  assert.ok(/second row/.test(r.issues.find(i => i.key === 'missing:s1:1:1').title));
+  assert.ok(!r.ready);
+  yes(st, 'missing:s1:1:1');
+  assert.ok(GB.compute(st).ready);
+  // a sign-in list, where rows are counted, is different: several sign-ins per student are normal
+  const jam = bonusState([['Name', 'when'], ['One S', 'mon'], ['One S', 'tue']], { type: 'count' });
+  assert.deepStrictEqual(warnsOf(GB.compute(jam)), []);
+  // nobody missing: a duplicate is only the usual "which row counts" question
+  const all = tiny([part('HW', 'hw', 100, 100)], [['Login', 'hw'], ['jsmith', '91'], ['jsmith', '88'], ['apoe', '75'], ['jsmith2', '60']], CANVAS3);
+  all.scheme.slots[0].dupPolicy = 'max';
+  assert.ok(GB.compute(all).ready);
+});
+
+test('review 4.2: a column that gets the grade before bonus is asked about when the bonus rule changes grades and no column gets the result', () => {
+  const canvas = [['Student', 'ID', 'Course letter (5)', 'Pct (6)'], ['    Points Possible', '', '0', '100'], ['One, S', '1', '', ''], ['Two, S', '2', '', '']];
+  const mk = () => {
+    const st = bonusState([['Name', 'pts'], ['One S', '6'], ['Two S', '6']], { type: 'lookup', valueHeader: 'pts' });
+    const rosterTable = GB.makeTable(canvas, 1);
+    st.rosterTable = rosterTable; st.roster = GB.analyzeCanvas(rosterTable);
+    st.scheme.bonus.rule.mode = 'none';
+    st.scheme.export = [{ name: 'Course letter (5)', c: 2, kind: 'letter' }, { name: 'Pct (6)', c: 3, kind: 'percent', outOf: 100, canvasPoints: 100 }];
+    return st;
+  };
+  const st = mk();
+  yesAll(st);                                              // letters into a Canvas column: confirmed while the rule is off
+  assert.ok(GB.compute(st).ready);
+  st.scheme.bonus.rule.mode = 'step';                      // now everyone's letter moves up, but the column still gets the old letter
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['ebefore:course letter (5)']);
+  assert.ok(r.readyColumns.indexOf(0) < 0, 'the letter column is not sent without a yes');
+  assert.ok(r.readyColumns.indexOf(1) >= 0, 'a step bonus does not touch the percentage');
+  st.scheme.export[0].kind = 'finalLetter';
+  yesAll(st);
+  assert.ok(GB.compute(st).ready, 'mapping the final letter settles it');
+  // the percentage, when the rule adds to it
+  const pt = mk();
+  yesAll(pt);
+  pt.scheme.bonus.rule = { mode: 'points', op: '>=', threshold: null, steps: 1, bumpLowest: true, pointsPer: 1, cap: null };
+  r = GB.compute(pt);
+  assert.deepStrictEqual(warnsOf(r), ['ebefore:course letter (5)', 'ebefore:pct (6)']);
+  // a yes given under one rule does not carry to another rule
+  yesAll(pt);
+  assert.ok(GB.compute(pt).ready);
+  pt.scheme.bonus.rule.mode = 'step'; pt.scheme.bonus.rule.threshold = 5;
+  assert.deepStrictEqual(warnsOf(GB.compute(pt)), ['ebefore:course letter (5)']);
+});
+
+test('review 4.3: "Drop the lowest" has to be a whole number', () => {
+  const P = drop => ({ id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: 10 }, { h: 'h2', max: 10 }, { h: 'h3', max: 10 }], weight: 100, drop, denom: null });
+  const sheet = [['ID', 'h1', 'h2', 'h3'], ['1', '0', '10', '10'], ['2', '5', '5', '5']];
+  for (const bad of ['l', 'one', '1.5', -1, '1,0', true, 3, ' ']) {
+    const r = GB.compute(tiny([P(bad)], sheet));
+    assert.ok(blocksOf(r).indexOf('drop:0') >= 0, JSON.stringify(bad) + ' ' + JSON.stringify(blocksOf(r)));
+    assert.strictEqual(r.students[0].percent, null, JSON.stringify(bad));
+  }
+  for (const good of [1, '1', 0, '', null, '2']) assert.deepStrictEqual(blocksOf(GB.compute(tiny([P(good)], sheet))), [], JSON.stringify(good));
+  close(GB.compute(tiny([P('1')], sheet)).students[0].percent, 100);
+});
+
+test('review 4.4: counting a missing graded file as 0 must be confirmed; for a bonus sheet it is a note', () => {
+  const st = tiny([part('HW', 'hw', 50), Object.assign(part('FIN', 'total', 50), { slot: 's2' })], [['ID', 'hw'], ['1', '9'], ['2', '8']]);
+  st.scheme.slots.push({ id: 's2', label: 'Final exam', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: 'zero' });
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['absent:s2']); assert.ok(!r.ready);
+  yes(st, 'absent:s2');
+  r = GB.compute(st);
+  assert.ok(r.ready); close(r.students[0].percent, 45);
+  const b = bonusState(null, { type: 'lookup', valueHeader: 'x' });
+  b.scheme.slots[1].absentPolicy = 'zero';
+  assert.ok(GB.compute(b).ready, 'a bonus sheet nobody signed needs no confirmation');
+});
+
+test('review 4.5: the results files say whether they are final', () => {
+  const { st, res } = readySample();
+  const rows = GB.parseDelimited(GB.buildResultsCSV(st, res)).rows;
+  const sc = rows[0].indexOf('Status');
+  assert.ok(sc === rows[0].length - 1);
+  assert.ok(rows.slice(1).every(r => r[sc] === 'final' || r[sc] === 'left out of the upload'));
+  st.scheme.acks = {};
+  const open = GB.compute(st);
+  const rows2 = GB.parseDelimited(GB.buildResultsCSV(st, open)).rows;
+  assert.ok(rows2.slice(1).every(r => /^NOT FINAL/.test(r[sc]) || r[sc] === 'left out of the upload'));
+  const grades = GB.buildResultsWorkbook(st, open, 'now')[0].rows;
+  assert.strictEqual(grades[0][grades[0].length - 1], 'Status'); assert.ok(/^NOT FINAL/.test(grades[1][grades[1].length - 1]));
+});
+
+test('review 4.8: a column is counted once, and a bonus column with no bonus is asked about', () => {
+  const P = { id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: 10 }, { h: 'h1', max: 10 }, { h: 'h2', max: 10 }], weight: 100, drop: 0, denom: null };
+  assert.ok(blocksOf(GB.compute(tiny([P], [['ID', 'h1', 'h2'], ['1', '10', '0'], ['2', '5', '5']]))).indexOf('colsdup:0') >= 0);
+  const sc = GB.blankScheme(); sc.components = [JSON.parse(JSON.stringify(P))];
+  assert.deepStrictEqual(GB.readSetup(GB.packSetup(sc)).scheme.components[0].cols.map(c => c.h), ['h1', 'h2'], 'a setup file with a repeated column is read with it once');
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '7'], ['2', '8']]);
+  st.scheme.export.push({ name: 'Bonus', kind: 'bonus', isNew: true });
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['ebonusnone:bonus']);
+});
+
+/* ---------- findings of the fifth review ---------- */
+test('review 5.1: which row holds the column names is never carried from a setup to another file', () => {
+  const sc = GB.blankScheme(); sc.components = [part('HW', 'hw', 100)]; sc.slots[0].headerRow = 2;
+  assert.strictEqual(GB.readSetup(GB.packSetup(sc)).scheme.slots[0].headerRow, null, 'a setup file does not carry it');
+  assert.strictEqual(GB.readSetup(sc).scheme.slots[0].headerRow, null);
+  assert.strictEqual(GB.readSetup(sc, { keepAnswers: true }).scheme.slots[0].headerRow, 2, 'reopened work keeps it, because the file is the same');
+  // what the remembered row would have done: the first student becomes "column names" and silently loses the bonus
+  const sheet = [['NetID', 'Event'], ['one', 'R1'], ['two', 'R1'], ['two', 'R2']];
+  const wrong = GB.makeTable(sheet, 2), right = GB.makeTable(sheet, null);
+  assert.deepStrictEqual(wrong.headers, ['one', 'R1']); assert.deepStrictEqual(right.headers, ['NetID', 'Event']);
+  assert.strictEqual(right.body.length, 3);
+});
+
+test('review 5.2: a second row counts as stray even when the student it is filed under is left out of the upload', () => {
+  // "broe 95" is really Ann's row typed with Bo's login, and Bo withdrew
+  const st = tiny([part('HW', 'hw', 100, 100)], [['Login', 'hw'], ['jsmith', '90'], ['jsmith2', '80'], ['broe', '50'], ['broe', '95']], CANVAS4);
+  st.excluded[3] = true;
+  const r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['missing:s1:1:1'], JSON.stringify(r.issues.map(i => i.level + ' ' + i.key)));
+  assert.deepStrictEqual(r.issues.find(i => i.key === 'missing:s1:1:1').second, [3]);
+  assert.ok(!r.ready);
+});
+
+test('review 5.3: a "with bonus" column that cannot be written does not settle the before-bonus question', () => {
+  const canvas = [['Student', 'ID', 'Course letter (5)'], ['    Points Possible', '', '0'], ['One, S', '1', ''], ['Two, S', '2', '']];
+  const st = bonusState([['Name', 'pts'], ['One S', '6'], ['Two S', '6']], { type: 'lookup', valueHeader: 'pts' });
+  st.rosterTable = GB.makeTable(canvas, 1); st.roster = GB.analyzeCanvas(st.rosterTable);
+  st.scheme.export = [{ name: 'Course letter (5)', c: 2, kind: 'letter' }, { name: 'Gone (9)', c: null, kind: 'finalLetter' }];
+  const r = GB.compute(st);
+  assert.ok(blocksOf(r).indexOf('elost:1') >= 0);
+  assert.ok(warnsOf(r).indexOf('ebefore:course letter (5)') >= 0, 'the lost column does not count');
+  assert.ok(r.readyColumns.indexOf(0) < 0);
+});
+
+test('review 5.4: a typed setting is a plain decimal number or it is refused', () => {
+  const sheet = [['ID', 'h1', 'h2'], ['1', '0', '10'], ['2', '5', '5']];
+  const P = over => Object.assign({ id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: 10 }, { h: 'h2', max: 10 }], weight: 100, drop: 0, denom: null }, over);
+  for (const over of [{ drop: '0x1' }, { weight: '0x64' }, { denom: '0x14' }, { cols: [{ h: 'h1', max: '0xA' }, { h: 'h2', max: 10 }] }, { weight: '0b1100100' }]) {
+    const r = GB.compute(tiny([P(over)], sheet));
+    assert.ok(blocksOf(r).indexOf('notnum:c0') >= 0, JSON.stringify(over) + ' ' + JSON.stringify(blocksOf(r)));
+    assert.ok(!r.ready && r.readyColumns.length === 0);
+  }
+  let st = tiny([P({})], sheet); st.scheme.scale[0].min = '0x5D';
+  assert.ok(blocksOf(GB.compute(st)).indexOf('notnum:s0') >= 0);
+  st = tiny([P({})], sheet); st.scheme.export[0].outOf = '0x64';
+  assert.ok(blocksOf(GB.compute(st)).indexOf('notnum:e0') >= 0);
+  st = tiny([P({})], sheet); st.scheme.exportDecimals = '0x2';
+  assert.ok(blocksOf(GB.compute(st)).indexOf('edec') >= 0);
+  st = bonusState([['Name', 'pts'], ['One S', '6'], ['Two S', '6']], { type: 'lookup', valueHeader: 'pts' }); st.scheme.bonus.rule.threshold = '0x5';
+  assert.ok(blocksOf(GB.compute(st)).some(k => k.indexOf('notnum:rule') === 0));
+  // ordinary typed numbers, as text or as numbers, are fine
+  for (const ok of [{ drop: '1' }, { weight: '100' }, { denom: '20' }, { weight: 100.0 }, { denom: '' }, { drop: null }]) assert.ok(!blocksOf(GB.compute(tiny([P(ok)], sheet))).some(k => k.indexOf('notnum') === 0), JSON.stringify(ok));
+});
+
+test('review 5.5: the yes to "count it as 0" is forgotten with the other answers about that file', () => {
+  const sc = GB.blankScheme();
+  sc.components = [part('HW', 'hw', 100)];
+  sc.acks = { 'absent:s1': 'abc.def', 'absent:s2': 'x.y' };
+  GB.dropAnswersFor(sc, 's1');
+  assert.deepStrictEqual(Object.keys(sc.acks), ['absent:s2']);
+});
+
+/* ---------- findings of the sixth review ---------- */
+test('review 6.1: a first row that holds a student, an address or a timestamp is asked about before it becomes column names', () => {
+  const roster = GB.analyzeCanvas(GB.makeTable(CANVAS3, 1));
+  const looks = rows => GB.headerLooksLikeData(GB.makeTable(rows, null), roster);
+  assert.ok(looks([['2026-11-03 18:00', 'jsmith@school.example'], ['2026-11-03 18:01', 'apoe@school.example']]), 'a timestamp and an address');
+  assert.ok(looks([['jsmith@gmail.com', 'R1'], ['apoe@gmail.com', 'R1']]), 'an address whose first part is a login');
+  assert.ok(looks([['11/3/2026 6:05:22 PM', 'someone'], ['11/3/2026 6:06:00 PM', 'else']]), 'a timestamp alone');
+  assert.ok(looks([['John', 'Smith', 'present'], ['Ann', 'Poe', 'present']]), 'a first and a last name in two cells');
+  assert.ok(looks([['Smith, John', 'present'], ['Poe, Ann', 'present']]), 'a full name');
+  // real column names are left alone, including dates used as column names on an attendance sheet
+  assert.ok(!looks([['Name', 'Points'], ['John Smith', '3']]));
+  assert.ok(!looks([['Timestamp', 'Email Address', 'Session'], ['2026-11-03 18:00', 'jsmith@school.example', 'R1']]));
+  assert.ok(!looks([['Name', '9/30', '10/7', '10/14'], ['John Smith', 'x', 'x', '']]));
+  assert.ok(!looks([['First Name', 'Last Name', 'SID', 'Email'], ['John', 'Smith', 'jsmith', 'jsmith@school.example']]));
+  // and the whole path: the bonus is not quietly one sign-in short
+  const st = bonusState([['2026-11-03 18:00', 'one@school.example'], ['2026-11-10 18:00', 'one@school.example'], ['2026-11-17 18:00', 'one@school.example']], { type: 'count' });
+  assert.ok(blocksOf(GB.compute(st)).indexOf('header:s2') >= 0, JSON.stringify(blocksOf(GB.compute(st))));
+});
+
+test('review 6.2: a maximum typed for a column that disagrees with the file must be confirmed', () => {
+  const sheet = [['ID', 'hw1', 'hw1 - Max Points'], ['1', '9', '10'], ['2', '5', '10']];
+  const st = tiny([part('HW', 'hw1', 100, 20)], sheet);                 // 20 was typed for last term's file
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['maxdiff:HW']); assert.ok(!r.ready);
+  assert.ok(/typed for "hw1" is 20, but the file says 10/.test(r.issues.find(i => i.key === 'maxdiff:HW').title));
+  yes(st, 'maxdiff:HW');
+  assert.ok(GB.compute(st).ready);
+  st.scheme.components[0].cols[0].max = 30;                             // another number is another question
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['maxdiff:HW']);
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([part('HW', 'hw1', 100, 10)], sheet))), [], 'the same number as the file: nothing to ask');
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([part('HW', 'hw1', 100, null)], sheet))), [], 'nothing typed: the file is used');
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([part('HW', 'hw', 100, 10)], [['ID', 'hw'], ['1', '9'], ['2', '5']]))), [], 'the file says nothing: the typed value is all there is');
+});
+
+test('review 6.3: a typed "Out of" that is not what the columns of a student add up to must be confirmed', () => {
+  const P = denom => ({ id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'a', max: 10 }, { h: 'b', max: 10 }, { h: 'c', max: 10 }], weight: 100, drop: 0, denom });
+  const sheet = [['ID', 'a', 'b', 'c'], ['1', '6', '6', '6'], ['2', '5', '5', '']];
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([P(20)], sheet))), ['denomdiff:P'], 'out of 20, but the columns add up to 30');
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([P(40)], sheet))), ['denomdiff:P'], 'out of 40: nobody could reach 100%');
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([P(30)], sheet))), [], 'the typed total is what the columns add up to');
+  // two versions of an exam in two columns, each student sitting one, out of the one maximum: a rule, not a mistake
+  const V = { id: 'MT', name: 'MT', type: 'columns', slot: 's1', cols: [{ h: 'MT A', max: 35 }, { h: 'MT B', max: 35 }], weight: 100, drop: 0, denom: 35 };
+  const versions = [['ID', 'MT A', 'MT B'], ['1', '30', ''], ['2', '', '28']];
+  const r = GB.compute(tiny([V], versions));
+  assert.deepStrictEqual(warnsOf(r), []); assert.ok(r.ready);
+  // ... until someone has a score in both
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([V], [['ID', 'MT A', 'MT B'], ['1', '10', '20'], ['2', '', '28']]))), ['denomdiff:MT']);
+});
+
+test('review 6.6: a row whose name has nothing in common with the student its ID matched must be confirmed', () => {
+  const sheet = [['First Name', 'Last Name', 'SID', 'hw'], ['John', 'Smith', 'jsmith', '9'], ['Jane', 'Smith', 'jsmith2', '8'], ['Carl', 'Zimmer', 'apoe', '7']];
+  const st = tiny([part('HW', 'hw', 100)], sheet, CANVAS3);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['namediff:s1:1']); assert.ok(!r.ready);
+  assert.ok(/"Carl Zimmer" was matched by its ID to "Poe, Ann"/.test(r.issues.find(i => i.key === 'namediff:s1:1').detail));
+  yes(st, 'namediff:s1:1');
+  assert.ok(GB.compute(st).ready);
+  // a preferred first name shares the family name and is not questioned
+  const pref = tiny([part('HW', 'hw', 100)], [['First Name', 'Last Name', 'SID', 'hw'], ['Johnny', 'Smith', 'jsmith', '9'], ['Jane', 'Smith', 'jsmith2', '8'], ['Annie', 'Poe', 'apoe', '7']], CANVAS3);
+  assert.deepStrictEqual(warnsOf(GB.compute(pref)), []);
+  assert.ok(!GB.compute(sampleState().st).issues.some(i => i.key.indexOf('namediff') === 0), 'the built-in sample has none');
+});
+
+test('review 6.7: score columns of a graded file that nothing uses are pointed out, and setups hold rules only', () => {
+  const st = tiny([part('HW', 'hw1', 100)], [['ID', 'hw1', 'hw2', 'note'], ['1', '9', '4', 'x'], ['2', '5', '6', 'y']]);
+  const r = GB.compute(st);
+  const u = r.issues.find(i => i.key === 'unused:s1');
+  assert.ok(u && u.level === 'info' && /hw2/.test(u.detail) && !/note/.test(u.detail)); assert.ok(r.ready, 'a note, not a question');
+  const sc = GB.blankScheme(); sc.slots[0].headerRow = 2; sc.slots[0].dupPolicy = 'sum'; sc.slots[0].absentPolicy = 'zero'; sc.acks = { x: true };
+  const packed = GB.packSetup(sc);
+  assert.deepStrictEqual([packed.slots[0].headerRow, packed.slots[0].dupPolicy, packed.slots[0].absentPolicy, packed.acks], [null, null, null, {}]);
+  assert.strictEqual(sc.slots[0].headerRow, 2, 'saving does not change what is on screen');
+  // settings that are not text or numbers at all
+  for (const over of [{ weight: [100] }, { weight: true }, { denom: { x: 1 } }]) {
+    const P = Object.assign({ id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'hw1', max: 10 }], weight: 100, drop: 0, denom: null }, over);
+    const rr = GB.compute(tiny([P], [['ID', 'hw1'], ['1', '9'], ['2', '5']]));
+    assert.ok(blocksOf(rr).indexOf('notnum:c0') >= 0, JSON.stringify(over)); assert.strictEqual(rr.readyColumns.length, 0);
+  }
+});
+
+/* ---------- findings of the seventh review ---------- */
+test('review 7.1: a list with no column names whose first entry matches nobody is asked about, not swallowed', () => {
+  // Robert signed in twice; the first time he wrote "Bob Smith". With no row of column names that entry would become the "column name".
+  const canvas = [['Student', 'ID'], ['    Points Possible', ''], ['Smith, Robert', '1'], ['Nguyen, Thi Mai', '2'], ['Garcia, Ana', '3'], ['Lee, Jun', '4']];
+  const mk = sheet => {
+    const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '9'], ['2', '9'], ['3', '9'], ['4', '9']], canvas);
+    st.scheme.slots.push({ id: 's2', label: 'Sign-ins', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: null });
+    load(st, 's2', sheet);
+    st.scheme.bonus.items = [{ id: 'b1', name: 'Sign-ins', type: 'count', slot: 's2', cols: [], valueHeader: null, distinctHeader: null, scale: 1 }];
+    st.scheme.bonus.rule = { mode: 'step', op: '>=', threshold: 2, steps: 1, bumpLowest: true, pointsPer: null, cap: null };
+    return st;
+  };
+  const names = [['Bob Smith'], ['Thi Mai Nguyen'], ['Robert Smith'], ['Ana Garcia'], ['Ana Garcia'], ['Jun Lee']];
+  const r = GB.compute(mk(names));
+  assert.ok(blocksOf(r).indexOf('header:s2') >= 0, 'the first entry is not quietly taken as the column name: ' + JSON.stringify(blocksOf(r)));
+  assert.ok(!r.ready);
+  // answered "there are no column names": the entry is an ordinary row that matches nobody, and the page asks about it
+  const st = mk(names);
+  const table = GB.makeTable(names, 0);
+  st.files.s2 = { name: 's2', table, an: GB.analyzeSource(table), manual: {} };
+  st.scheme.slots[1].headerRow = 0; st.scheme.slots[1].keyHeaders = ['Column A']; st.scheme.slots[1].keyField = 'name';
+  assert.ok(blocksOf(GB.compute(st)).indexOf('unmatched:s2') >= 0);
+  // a mistyped login as the first entry
+  const logins = GB.makeTable([['jsmtih'], ['jsmith2'], ['apoe'], ['jsmith']], null);
+  assert.ok(GB.headerLooksLikeData(logins, GB.analyzeCanvas(GB.makeTable(CANVAS3, 1))));
+  // real column names of every usual kind are not questioned
+  const roster = GB.analyzeCanvas(GB.makeTable(canvas, 1));
+  for (const head of [['Name'], ['Full Name'], ['Student Name'], ['Students'], ['Attendee'], ['Who are you?'], ['Your name']]) {
+    assert.ok(!GB.headerLooksLikeData(GB.makeTable([head].concat(names.slice(1)), null), roster), JSON.stringify(head));
+  }
+  assert.ok(!GB.headerLooksLikeData(GB.makeTable([['Student', 'Test', 'Quiz'], ['Robert Smith', 'a', 'b'], ['Ana Garcia', 'a', 'b']], null),
+    GB.analyzeCanvas(GB.makeTable(canvas.concat([['Student, Test', '9']]), 1))), 'a header that reads like the Canvas test student');
+  assert.ok(!GB.headerLooksLikeData(GB.makeTable(GB.sampleData().gradescope, null), GB.analyzeCanvas(GB.makeTable(GB.sampleData().canvas, 1))));
+  assert.ok(!GB.headerLooksLikeData(GB.makeTable(GB.sampleData().jam, null), GB.analyzeCanvas(GB.makeTable(GB.sampleData().canvas, 1))));
+  assert.ok(!GB.headerLooksLikeData(GB.makeTable(GB.sampleData().sections, null), GB.analyzeCanvas(GB.makeTable(GB.sampleData().canvas, 1))));
+});
+
+test('review 7.3: an umlaut spelled out is the same name', () => {
+  const canvas = [['Student', 'ID', 'SIS User ID', 'SIS Login ID'], ['    Points Possible', '', '', ''], ['Müller, Jürgen', '1', '11', 'jm'], ['Poe, Ann', '2', '22', 'apoe']];
+  const st = tiny([part('HW', 'hw', 100)], [['First Name', 'Last Name', 'SID', 'hw'], ['Juergen', 'Mueller', 'jm', '9'], ['Ann', 'Poe', 'apoe', '8']], canvas);
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), []);
+});
+
+test('review 7.4: maximums that differ by row are asked about even when one is typed, and a column nobody has a score in is asked about', () => {
+  const sheet = [['ID', 'a', 'a - Max Points'], ['1', '5', '10'], ['2', '5', '10'], ['2x', '5', '20']];
+  const st = tiny([{ id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'a', max: 10 }], weight: 100, drop: 0, denom: null }], sheet);
+  st.files.s1.manual[2] = -1;
+  assert.ok(warnsOf(GB.compute(st)).indexOf('maxvaries:HW') >= 0, 'the typed 10 is the common value, and the rows still differ');
+  // a column that has not been graded yet
+  const P = { id: 'P', name: 'P', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: 10 }, { h: 'h2', max: 10 }], weight: 100, drop: 0, denom: null };
+  const ng = tiny([P], [['ID', 'h1', 'h2'], ['1', '9', ''], ['2', '5', '-']]);
+  let r = GB.compute(ng);
+  assert.deepStrictEqual(warnsOf(r), ['allblank:P']); assert.ok(!r.ready);
+  yes(ng, 'allblank:P');
+  r = GB.compute(ng);
+  assert.ok(r.ready); close(r.students[0].percent, 45);
+  // one student with a score is enough for it to be an ordinary column
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([JSON.parse(JSON.stringify(P))], [['ID', 'h1', 'h2'], ['1', '9', ''], ['2', '5', '3']]))), []);
+});
+
+/* ---------- findings of the eighth review ---------- */
+test('review 8.1: versions of one exam in separate columns with "Out of" left empty must be confirmed', () => {
+  const V = denom => ({ id: 'MT', name: 'Midterm', type: 'columns', slot: 's1', cols: [{ h: 'Midterm v1', max: 50 }, { h: 'Midterm v2', max: 50 }], weight: 100, drop: 0, denom });
+  const sheet = [['ID', 'Midterm v1', 'Midterm v2'], ['1', '45', ''], ['2', '', '40']];
+  let r = GB.compute(tiny([V(null)], sheet));
+  assert.deepStrictEqual(warnsOf(r), ['versions:MT'], 'out of 100, every score would be halved'); assert.ok(!r.ready);
+  close(r.students[0].percent, 45);
+  r = GB.compute(tiny([V(50)], sheet));
+  assert.deepStrictEqual(warnsOf(r), []); assert.ok(r.ready); close(r.students[0].percent, 90);
+  // ordinary homework with blanks is not versions: someone has scores in more than one column
+  const HW = { id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: 10 }, { h: 'h2', max: 10 }], weight: 100, drop: 0, denom: null };
+  assert.deepStrictEqual(warnsOf(GB.compute(tiny([HW], [['ID', 'h1', 'h2'], ['1', '9', '8'], ['2', '', '7']]))), []);
+  assert.ok(!GB.compute(sampleState().st).issues.some(i => i.key.indexOf('versions:') === 0 || i.key.indexOf('fewscores:') === 0), 'the built-in sample raises neither');
+});
+
+test('review 8.2: the header check reads column names word by word, and a nameless column neither clears nor condemns a row', () => {
+  const canvas = [['Student', 'ID', 'SIS User ID', 'SIS Login ID'], ['    Points Possible', '', '', ''], ['Okafor, Robert', '1', '11', 'rokafor'], ['Lee, Jun', '2', '22', 'jlee'], ['Garcia, Ana', '3', '33', 'agarcia']];
+  const roster = GB.analyzeCanvas(GB.makeTable(canvas, 1));
+  const body = [['Jun Lee', 'jlee', 'A'], ['Ana Garcia', 'agarcia', 'B'], ['Robert Okafor', 'rokafor', 'A']];
+  // headerless: the first entry is a nickname and its login cell is empty
+  assert.ok(GB.headerLooksLikeData(GB.makeTable([['Bobby Okafor', '', 'A']].concat(body), null), roster));
+  // real headers, written the ways people write them
+  for (const head of [['Name', 'student_id', 'Section'], ['FullName', 'StudentID', 'Sec'], ['Last, First', 'XYZNetID', 'Sec'], ['Signed in by', 'xyz_netid', 'Sec'],
+    ['Attendance', 'PermNumber', 'Sec'], ['Roster', 'EmailAddress', 'Sec'], ['First', 'Username', 'Sec'], ['Signature', 'Login', 'Sec']]) {
+    assert.ok(!GB.headerLooksLikeData(GB.makeTable([head].concat(body), null), roster), JSON.stringify(head));
+  }
+  assert.ok(GB.keyLikeName('Perm #') && GB.keyLikeName('#') && !GB.keyLikeName('#u1003') && !GB.keyLikeName('Bobby Okafor') && !GB.keyLikeName('Points'));
+  // "First" and "Last" columns are paired as a name like "First Name" and "Last Name"
+  const best = GB.suggestKey(roster, GB.makeTable([['First', 'Last', 'hw'], ['Jun', 'Lee', '9'], ['Ana', 'Garcia', '8'], ['Robert', 'Okafor', '7']], 1))[0];
+  assert.deepStrictEqual([best.keyCols, best.field], [[0, 1], 'name']);
+  // fewer than half the rows match, the person picks the column named after a student: still asked
+  const st = bonusState([['Bobby Okafor'], ['Junie'], ['Annie'], ['S One']], { type: 'count' });
+  st.scheme.slots[1].keyHeaders = ['Bobby Okafor']; st.scheme.slots[1].keyField = 'name';
+  assert.ok(blocksOf(GB.compute(st)).indexOf('header:s2') >= 0);
+});
+
+test('review 8.6: a column that only a handful of students have a score in is asked about', () => {
+  const rows = [['ID', 'h1', 'h2']], canvas = [['Student', 'ID'], ['    Points Possible', '']];
+  for (let i = 1; i <= 30; i++) { canvas.push(['S' + i + ', X', String(i)]); rows.push([String(i), '9', i <= 2 ? '8' : '']); }
+  const HW = { id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'h1', max: 10 }, { h: 'h2', max: 10 }], weight: 100, drop: 0, denom: null };
+  const r = GB.compute(tiny([HW], rows, canvas));
+  assert.deepStrictEqual(warnsOf(r), ['fewscores:HW']); assert.ok(/Only 2 of 30/.test(r.issues.find(i => i.key === 'fewscores:HW').title));
+});
+
+/* ---------- improvements from the ninth review ---------- */
+test('review 9.1: the versions question survives a student or two with a score in both versions', () => {
+  const V = { id: 'MT', name: 'Midterm', type: 'columns', slot: 's1', cols: [{ h: 'v1', max: 50 }, { h: 'v2', max: 50 }], weight: 100, drop: 0, denom: null };
+  const mk = both => {
+    const rows = [['ID', 'v1', 'v2']], canvas = [['Student', 'ID'], ['    Points Possible', '']];
+    for (let i = 1; i <= 40; i++) { canvas.push(['S' + i + ', X', String(i)]); rows.push([String(i), i <= both || i % 2 ? '32' : '', i <= both || !(i % 2) ? '30' : '']); }      // the first `both` students have a score in both
+    return GB.compute(tiny([JSON.parse(JSON.stringify(V))], rows, canvas));
+  };
+  assert.ok(warnsOf(mk(0)).indexOf('versions:MT') >= 0);
+  assert.ok(warnsOf(mk(1)).indexOf('versions:MT') >= 0, 'one student submitted to both versions');
+  assert.ok(/Only 1 of 40/.test(mk(1).issues.find(i => i.key === 'versions:MT').title));
+  assert.ok(warnsOf(mk(2)).indexOf('versions:MT') >= 0, 'two of forty');
+  assert.ok(warnsOf(mk(10)).indexOf('versions:MT') < 0, 'a quarter of the class with both: these are two assignments');
+});
+
+test('review 9.2: a column name counts as a student column only when every word of it belongs in one', () => {
+  for (const yes of ['Name', 'Student', 'SID', 'Email Address', 'E-mail', 'NetID', 'XYZ NetID', 'XYZNetID', 'Perm #', 'PermNumber', 'student_id', 'StudentID', 'Full name (as on Canvas)', 'Your name',
+    'Who are you?', 'Last, First', 'Signed in by', 'Attendance', 'Attendee', 'Roster', 'Signature', 'First', 'first_name', 'fullname', 'Firstname', 'SIS Login ID', 'SIS User ID', 'Integration ID', 'ID', '#', 'Username', 'Nickname']) {
+    assert.ok(GB.keyLikeName(yes), yes);
+  }
+  for (const no of ['Faith Last', 'Roster Smith', 'Sign Li', 'First Nguyen', 'Bobby Family', 'Robert Given', 'Bob Code', 'Robert Number', 'Sid Lee', 'u1003_last', 'last.u1003', 'robFirst', '#u1003', 'Bobby Okafor', 'Points', 'Session', '']) {
+    assert.ok(!GB.keyLikeName(no), no);
+  }
+  // so a list with no column names whose first entry is one of those is asked about
+  const canvas = [['Student', 'ID'], ['    Points Possible', ''], ['Li, Sigrid', '1'], ['Lee, Jun', '2'], ['Garcia, Ana', '3']];
+  const roster = GB.analyzeCanvas(GB.makeTable(canvas, 1));
+  for (const first of ['Sign Li', 'Roster Smith', 'Sid Lee']) assert.ok(GB.headerLooksLikeData(GB.makeTable([[first], ['Jun Lee'], ['Ana Garcia'], ['Sigrid Li']], null), roster), first);
+  // first and last name columns under more spellings
+  assert.deepStrictEqual(GB.nameCols(['first_name', 'last_name', 'hw']), { fi: 0, li: 1 });
+  assert.deepStrictEqual(GB.nameCols(['sid', 'firstname', 'lastname']), { fi: 1, li: 2 });
+  // score columns that happen to be called First and Last are not read as names
+  const st = tiny([part('HW', 'First', 100)], [['Login', 'First', 'Last'], ['jsmith', '9', '8'], ['jsmith2', '7', '6'], ['apoe', '5', '4']], CANVAS3);
+  assert.ok(!GB.compute(st).issues.some(i => i.key.indexOf('namediff') === 0));
 });
 
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');

@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.5.0';       // shown in the page and written into saved files
+  GB.VERSION = '1.6.0';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -75,6 +75,28 @@
     return isFinite(v) ? v : NaN;          // "1e999" overflows to Infinity: that is not a score
   };
 
+  /** "85%" or "85.5 %" -> 85 / 85.5; anything else -> null. The number in front of the sign, nothing more. */
+  GB.pct = function (s) {
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*%$/.exec(String(s == null ? '' : s).trim());
+    if (!m) return null;
+    const v = Number(m[1]);
+    return isFinite(v) ? v : null;
+  };
+
+  /**
+   * Is an Excel number format a percentage? Excel stores a cell shown as "85%" as the number 0.85 plus this
+   * format, so the reader needs to know. Built-in formats 9 and 10 are percentages; a custom one is when its
+   * code has a % outside quoted text, escaped characters and [bracketed] parts.
+   */
+  GB.isPercentFormat = function (id, code) {
+    if (Number(id) === 9 || Number(id) === 10) return true;
+    if (code == null) return false;
+    return String(code).replace(/"[^"]*"/g, '').replace(/\\./g, '').replace(/\[[^\]]*\]/g, '').indexOf('%') >= 0;
+  };
+
+  /** The text Excel shows for a percent-formatted number: 0.85 -> "85%", 0.855 -> "85.5%". */
+  GB.percentText = v => String(Number((Number(v) * 100).toPrecision(12))) + '%';
+
   GB.normName = function (s) {
     return String(s == null ? '' : s).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
       .replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
@@ -135,7 +157,8 @@
 
   /** headerRow: 1-based row holding the column names, 0 = the sheet has no header row, null = guess. */
   GB.makeTable = function (rawRows, headerRow) {
-    let rows = (rawRows || []).map(r => r.map(c => (c == null ? '' : String(c))));
+    const raw = (rawRows || []).map(r => r.map(c => (c == null ? '' : String(c))));     // every row exactly as it was read
+    let rows = raw;
     let width = 0;
     rows.forEach(r => { for (let i = r.length - 1; i >= 0; i--) if (r[i].trim() !== '') { if (i + 1 > width) width = i + 1; break; } });
     if (!width) return null;
@@ -152,9 +175,17 @@
       headers = dedupe(rawHeaders.map((s, i) => s.trim() || 'Column ' + colLetter(i)), dupHeaders);
       start = h;
     }
-    const body = [], rowNos = [];
-    for (let r = start; r < rows.length; r++) if (rows[r].some(c => c.trim() !== '')) { body.push(rows[r]); rowNos.push(r + 1); }
-    return { headers, rawHeaders, body, rowNos, width, headerRow: h, dupHeaders, preview: rows.slice(0, 6) };
+    const body = [], rowNos = [], rawIdx = [];
+    for (let r = start; r < rows.length; r++) if (rows[r].some(c => c.trim() !== '')) { body.push(rows[r]); rowNos.push(r + 1); rawIdx.push(r); }
+    // Cells to the right of the last named column. In a hand-made CSV that usually means an unquoted comma pushed
+    // a row's values one column over, so its scores would be read from the wrong columns.
+    const wideRows = [];
+    if (h > 0) {
+      let last = -1;
+      rawHeaders.forEach((x, i) => { if (x.trim() !== '') last = i; });
+      body.forEach((row, k) => { for (let i = last + 1; i < row.length; i++) if (row[i].trim() !== '') { wideRows.push(rowNos[k]); break; } });
+    }
+    return { headers, rawHeaders, body, rowNos, rawIdx, raw, headerIdx: h - 1, width, headerRow: h, guessed: headerRow == null, dupHeaders, wideRows, preview: rows.slice(0, 6) };
   };
 
   // Canvas's own totals. The words must be adjacent ("Final Score"), so an assignment the instructor
@@ -196,7 +227,7 @@
         i: students.length, r, rowNo: t.rowNos[r], name, ids,
         formulaLike: [name].concat(idFields.map(f => ids[f]), cols.section >= 0 ? [row[cols.section].trim()] : []).some(GB.looksLikeFormula),
         section: cols.section >= 0 ? row[cols.section].trim() : '',
-        isTest: GB.normName(name) === 'student test'
+        isTest: GB.normName(name) === 'student test' && !ids.sisUserId && !ids.sisLoginId      // Canvas's own test student has no school IDs
       });
     }
 
@@ -209,11 +240,11 @@
       assignments.push({
         c, header: h, name: m ? m[1] : h, canvasId: m ? m[2] : null,
         points: pts != null && !isNaN(pts) ? pts : null,
-        readOnly: /read only/i.test(ptsCell) || READONLY_RE.test(h),
+        readOnly: /read only/i.test(ptsCell) || (!m && READONLY_RE.test(h)),
         blankHeader: /^Column [A-Z]+$/.test(h) && !t.rawHeaders[c].trim()
       });
     });
-    return { looksCanvas, cols, metaRows, pointsRow, students, assignments };
+    return { looksCanvas, cols, metaRows, pointsRow, students, assignments, wideRows: t.wideRows || [] };
   };
 
   const ID_HEADERS = ['first name', 'last name', 'name', 'full name', 'preferred name', 'student', 'student name', 'sid',
@@ -230,7 +261,7 @@
       let nNum = 0, nText = 0, nBlank = 0;
       for (let r = 0; r < t.body.length; r++) {
         const v = GB.num(t.body[r][c]);
-        if (v === null) nBlank++; else if (isNaN(v)) nText++; else nNum++;
+        if (v === null) nBlank++; else if (isNaN(v) && GB.pct(t.body[r][c]) == null) nText++; else nNum++;
       }
       const l = lower[c];
       return {
@@ -284,14 +315,90 @@
     return { exact, loose, dupes };
   };
 
+  /**
+   * Find the roster student for one value. Only an identical value (after trimming and lower-casing) is an exact match.
+   * Anything found through the part of an email before the @ is a loose match: jsmith@gmail.com is not proof of being
+   * the Canvas login jsmith, so the caller must have the user confirm those.
+   */
   function lookupStudent(idx, value, isName) {
     const vars = GB.keyVariants(value, isName);
-    for (const v of vars) { const s = idx.exact.get(v); if (s != null && s >= 0) return { s, loose: false }; }
-    for (const v of vars) {
-      const s = idx.loose.get(v); if (s != null && s >= 0) return { s, loose: true };
-      const e = idx.exact.get(v); if (e != null && e >= 0) return { s: e, loose: true };
-    }
+    if (!vars.length) return null;
+    const e = idx.exact.get(vars[0]);
+    if (e != null && e >= 0) return { s: e, loose: false };
+    for (const v of vars) { const l = idx.loose.get(v); if (l != null && l >= 0) return { s: l, loose: true }; }
+    for (const v of vars.slice(1)) { const x = idx.exact.get(v); if (x != null && x >= 0) return { s: x, loose: true }; }
     return null;
+  }
+
+  /**
+   * True when a header row that was only guessed looks like a row of data: it holds a number, an e-mail address,
+   * a date with a time, or something that matches a student (exactly, by the part of an address before the @,
+   * or as a first and a last name in neighbouring cells). Column names are none of those. It is also true when
+   * the column that identifies the students is "named" something that does not read like the name of such a
+   * column: in a list with no column names, that "name" is the first entry (a nickname, a mistyped ID).
+   */
+  // Words a column that identifies students is named with. A student's own name or login used as a "column name"
+  // (a list with no row of column names) almost always has a word that is none of these.
+  const KEY_STRONG = /^(names?|students?|e-?mails?|mail|address|ids?|sid|perm|logins?|netids?|users?|usernames?|uid|fullname|firstname|lastname|studentid|studentname|studentnumber|emailaddress|permnumber|userid|loginid|#)$/;
+  const KEY_WEAK = /^(first|last|full|given|family|surname|middle|preferred|legal|nickname|sign|signed|signature|signin|attend\w*|roster|attendees?|participants?|person|people|members?|who|numbers?|no|code|handle|account)$/;
+  const KEY_FILLER = /^(the|a|an|of|on|as|in|by|for|to|is|are|you|your|my|our|this|that|and|or|with|here|sheet|print|printed|please|enter|type|school|campus|university|college|canvas|gradescope|sis|integration|official|net)$/;
+  /**
+   * Does a column name read like the name of a column that identifies students? Every word has to be one such a
+   * name is made of ("Student ID", "Last, First", "Signed in by", "Full name (as on Canvas)", "XYZ NetID"); an
+   * all-capitals word passes as an acronym. "StudentID" and "student_id" are read as two words. "Sid Lee",
+   * "Roster Smith" and "#u1003" do not pass.
+   */
+  GB.keyLikeName = function (h) {
+    const text = String(h == null ? '' : h).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_.]+/g, ' ');
+    const words = text.split(/[^\p{L}\p{N}#-]+/u).filter(Boolean);
+    let key = false;
+    for (const w0 of words) {
+      const w = w0.toLowerCase();
+      if (KEY_STRONG.test(w) || KEY_WEAK.test(w)) { key = true; continue; }
+      if (KEY_FILLER.test(w) || /^[A-Z]{2,6}$/.test(w0)) continue;
+      return false;
+    }
+    return key;
+  };
+  /** Where the first and last name are, when a sheet keeps them in two columns. */
+  GB.nameCols = function (lower) {
+    const tidy = lower.map(x => String(x).replace(/[_.\s]+/g, ' ').trim());
+    const find = names => { for (const n of names) { const i = tidy.indexOf(n); if (i >= 0) return i; } return -1; };
+    return { fi: find(['first name', 'first', 'firstname', 'given name', 'givenname']), li: find(['last name', 'last', 'lastname', 'surname', 'family name', 'familyname']) };
+  };
+  GB.headerLooksLikeData = function (table, roster) {
+    if (!table || !table.guessed || table.headerRow === 0) return false;
+    if (table._looks && table._looks.roster === roster) return table._looks.v;        // worked out once per file and class list
+    const v = looksLikeData(table, roster);
+    Object.defineProperty(table, '_looks', { value: { roster, v }, enumerable: false, writable: true, configurable: true });
+    return v;
+  };
+  function looksLikeData(table, roster) {
+    const cells = table.rawHeaders.map(x => String(x).trim()).filter(Boolean);
+    if (cells.some(c => { const v = GB.num(c); return v != null && !isNaN(v); })) return true;
+    if (cells.some(c => /\S@\S/.test(c))) return true;
+    if (cells.some(c => /\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}\D+\d{1,2}:\d{2}/.test(c))) return true;      // 2026-11-03 18:00, 11/3/2026 6:05:22 PM
+    if (!roster) return false;
+    const raw = table.rawHeaders.map(x => String(x).trim());
+    const pairs = [];
+    for (let i = 0; i + 1 < raw.length; i++) if (raw[i] && raw[i + 1]) pairs.push(raw[i] + ' ' + raw[i + 1]);
+    const real = m => !!m && !roster.students[m.s].isTest;          // "Student | Test | Quiz" is not Canvas's test student
+    const hit = GB.ROSTER_FIELDS.some(([field]) => {
+      const idx = GB.buildRosterIndex(roster, field);
+      if (!idx.exact.size) return false;
+      if (cells.some(c => real(lookupStudent(idx, c, field === 'name')))) return true;
+      return field === 'name' && pairs.some(c => real(lookupStudent(idx, c, true)));
+    });
+    if (hit) return true;
+    // Every column (or first + last name pair) that identifies at least half of the rows. In a sheet with real column
+    // names, at least one of them is named like such a column. A blank name says nothing either way.
+    const bar = 0.5 * Math.min(roster.students.length, table.body.length);
+    const keys = GB.suggestKey(roster, table).filter(k => k.matched >= bar);
+    // A column with no name at all says nothing either way, so it neither clears the row nor condemns it.
+    const name = c => String(table.rawHeaders[c] || '').trim();
+    const judged = keys.map(k => k.keyCols.filter(c => name(c))).filter(cols => cols.length);
+    if (!judged.length) return false;
+    return !judged.some(cols => cols.every(c => GB.keyLikeName(name(c))));
   }
 
   GB.keyValue = function (table, r, keyCols) { return keyCols.map(c => table.body[r][c]).join(' ').trim(); };
@@ -302,7 +409,7 @@
     const lower = table.headers.map(h => h.trim().toLowerCase());
     const cands = [];
     table.headers.forEach((h, c) => { if (an.cols[c].nBlank < table.body.length) cands.push([c]); });
-    const fi = lower.indexOf('first name'), li = lower.indexOf('last name');
+    const { fi, li } = GB.nameCols(lower);
     if (fi >= 0 && li >= 0) cands.push([fi, li]);
     const out = [];
     GB.ROSTER_FIELDS.forEach(([field], order) => {
@@ -310,16 +417,17 @@
       if (!idx.exact.size) return;
       cands.forEach(keyCols => {
         if (field !== 'name' && keyCols.length > 1) return;
-        const hit = new Set();
+        const hit = new Set(), sure = new Set();
         let matched = 0;
         for (let r = 0; r < table.body.length; r++) {
           const m = lookupStudent(idx, GB.keyValue(table, r, keyCols), field === 'name');
-          if (m) { matched++; hit.add(m.s); }
+          if (m) { matched++; hit.add(m.s); if (!m.loose) sure.add(m.s); }
         }
-        if (matched) out.push({ keyCols, field, matched, students: hit.size, order });
+        if (matched) out.push({ keyCols, field, matched, students: hit.size, exact: sure.size, order });
       });
     });
-    out.sort((a, b) => b.students - a.students || b.matched - a.matched || a.order - b.order);
+    // Students matched on an identical value count first; email-prefix matches only break ties.
+    out.sort((a, b) => b.exact - a.exact || b.students - a.students || b.matched - a.matched || a.order - b.order);
     return out;
   };
 
@@ -328,7 +436,7 @@
     const idx = GB.buildRosterIndex(roster, field);
     const isName = field === 'name';
     const rowsByStudent = new Map();
-    const unmatched = [], ignored = [];
+    const unmatched = [], ignored = [], looseRows = [];
     let viaLoose = 0, viaManual = 0;
     manual = manual || {};
     for (let r = 0; r < table.body.length; r++) {
@@ -338,7 +446,7 @@
         s = manual[r]; viaManual++;
       } else {
         const m = lookupStudent(idx, GB.keyValue(table, r, keyCols), isName);
-        if (m) { s = m.s; if (m.loose) viaLoose++; }
+        if (m) { s = m.s; if (m.loose) { viaLoose++; looseRows.push(r); } }
       }
       if (s == null || !roster.students[s]) { unmatched.push(r); continue; }
       if (!rowsByStudent.has(s)) rowsByStudent.set(s, []);
@@ -349,7 +457,7 @@
       const rows = rowsByStudent.get(s.i);
       if (!rows) missing.push(s.i); else if (rows.length > 1) dup.push(s.i);
     });
-    return { rowsByStudent, unmatched, ignored, missing, dup, rosterDupes: idx.dupes, viaLoose, viaManual,
+    return { rowsByStudent, unmatched, ignored, missing, dup, rosterDupes: idx.dupes, viaLoose, looseRows, viaManual,
       matchedRows: table.body.length - unmatched.length - ignored.length };
   };
 
@@ -526,19 +634,45 @@
    * Returns { issues, students, links, order, letterCounts, stats }.
    * Issue levels: block = must be fixed, warn = must be confirmed, info = for your information.
    */
+  /** A short fingerprint of a situation (which students, which cells, which numbers). */
+  function hashText(t) {
+    let a = 0x811c9dc5, b = 0x1b873593;
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = (Math.imul(b ^ c, 0x85ebca6b) + 0x9e3779b9) | 0; }
+    return (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36);
+  }
+  /** Has this question been answered with a yes, for exactly the situation it is about now? */
+  GB.acked = function (scheme, key, sig) { const a = scheme.acks && scheme.acks[key]; return sig != null ? a === sig : !!a; };
+  /** What to store in scheme.acks[issue.key] when the person confirms that issue. */
+  GB.ackValue = issue => (issue && issue.sig != null ? issue.sig : true);
+
   GB.compute = function (st) {
+    let out = computeOnce(st, null);
+    // "Count those cells as zero" was answered for a set of cells that is no longer the set in front of us:
+    // work it out again without that answer, so nothing is counted as zero that nobody agreed to.
+    if (out.staleBad.length) out = computeOnce(st, out.staleBad);
+    return out;
+  };
+
+  function computeOnce(st, staleBad) {
     const sc = st.scheme;
     const issues = [];
-    const out = { issues, students: [], links: {}, order: [], ready: false };
+    const out = { issues, students: [], links: {}, order: [], ready: false, staleBad: [] };
     const add = (level, step, key, title, detail, extra) => {
-      if (level === 'warn' && sc.acks && sc.acks[key]) level = 'info';
-      issues.push(Object.assign({ level, step, key, title, detail: detail || '' }, extra || {}));
+      const e = Object.assign({}, extra || {});
+      // sig = everything the question depends on. The yes is stored with its fingerprint, so it stops counting
+      // the moment a different student, cell or number is involved, even when the count happens to be the same.
+      if (e.sig != null) e.sig = hashText(JSON.stringify(e.sig));
+      if (level === 'warn' && GB.acked(sc, key, e.sig)) level = 'info';
+      issues.push(Object.assign({ level, step, key, title, detail: detail || '' }, e));
     };
+    const badAck = key => !!(sc.acks && sc.acks[key]) && !(staleBad && staleBad.indexOf(key) >= 0);
     const roster = st.roster;
     if (!roster) { add('block', 'roster', 'no-roster', 'Add your Canvas gradebook export', 'It is the class list everything else is matched against.'); return out; }
     if (!roster.looksCanvas) add('block', 'roster', 'not-canvas', 'This file does not look like a Canvas gradebook export', 'It needs a "Student" column and at least one of ID, SIS User ID, SIS Login ID.');
     if (roster.pointsRow < 0) add('warn', 'roster', 'no-points-row', 'No "Points Possible" row was found', 'Canvas exports normally have one under the column names. The upload file will be written without it. Confirm if that is expected.');
     if (!roster.students.length) add('block', 'roster', 'no-students', 'The Canvas export has no students in it', '');
+    if (roster.wideRows && roster.wideRows.length) add('warn', 'roster', 'wide-roster', roster.wideRows.length + ' row(s) of the Canvas export have cells to the right of the last column name',
+      'For example row ' + roster.wideRows[0] + '. Canvas does not write files like that, so the file may have been edited and a row may have shifted. Check it, or export the gradebook again.', { sig: roster.wideRows });
 
     const active = roster.students.filter(s => !st.excluded[s.i]);
     const slotById = dict();
@@ -550,18 +684,50 @@
     comps.forEach(c => { if (c.type === 'columns' && c.slot) usedGraded[c.slot] = true; });
     sc.bonus.items.forEach(b => { if (b.slot) { usedBonus[b.slot] = true; if (b.type === 'count') usedCount[b.slot] = true; } });
 
+    /* ---- typed settings must be plain decimal numbers ---- */
+    // The page keeps anything else as text. Number() would still read "0x10" as 16, so such text is refused here.
+    const notPlain = v => typeof v === 'boolean' || (typeof v === 'object' && v !== null) ||
+      (typeof v === 'string' && v.trim() !== '' && !(GB.num(v) != null && !isNaN(GB.num(v))) && isFinite(Number(v)));
+    const oddMsg = v => 'It is set to "' + String(v).slice(0, 12) + '". Type it with digits and a decimal point only.';
+    comps.forEach((c, n) => {
+      const bad = [['the weight', c.weight], ['"Drop the lowest"', c.drop], ['"Out of"', c.denom]].concat((Array.isArray(c.cols) ? c.cols : []).map(col => ['the maximum of "' + col.h + '"', col.max])).filter(x => notPlain(x[1]));
+      // A weight changes the whole course grade, so that question is not tied to one part's columns only.
+      if (bad.length) add('block', 'formula', 'notnum:c' + n, 'In "' + (c.name || c.id || 'Part ' + (n + 1)) + '", ' + bad[0][0] + ' is not a plain number', oddMsg(bad[0][1]), notPlain(c.weight) ? {} : { comp: n });
+    });
+    sc.bonus.items.forEach((b, n) => { if (notPlain(b.scale)) add('block', 'bonus', 'notnum:b' + n, 'The multiplier of "' + (b.name || 'Bonus ' + (n + 1)) + '" is not a plain number', oddMsg(b.scale), { bonus: n }); });
+    [['cutoff', sc.bonus.rule.threshold], ['number of steps', sc.bonus.rule.steps], ['points per bonus point', sc.bonus.rule.pointsPer], ['cap', sc.bonus.rule.cap]].forEach(x => {
+      if (notPlain(x[1])) add('block', 'bonus', 'notnum:rule:' + x[0], 'The bonus ' + x[0] + ' is not a plain number', oddMsg(x[1]));
+    });
+    sc.scale.forEach((row, i) => { if (notPlain(row.min)) add('block', 'scale', 'notnum:s' + i, 'The cutoff for "' + row.letter + '" is not a plain number', oddMsg(row.min)); });
+    if (sc.rounding && notPlain(sc.rounding.decimals)) add('block', 'scale', 'notnum:round', 'The number of decimals for rounding is not a plain number', oddMsg(sc.rounding.decimals));
+    if (notPlain(sc.exportDecimals)) add('block', 'export', 'edec', 'Decimal places in the file must be a whole number from 0 to 6', oddMsg(sc.exportDecimals));
+    sc.export.forEach((e, n) => { if (e.kind && e.kind !== 'none' && notPlain(e.outOf)) add('block', 'export', 'notnum:e' + n, 'What "' + (e.name || 'Column ' + (n + 1)) + '" is scaled to is not a plain number', oddMsg(e.outOf), { exp: n }); });
+
     /* ---- link every loaded sheet ---- */
     sc.slots.forEach(slot => {
       const f = st.files[slot.id];
       const used = usedGraded[slot.id] || usedBonus[slot.id];
       if (!f) {
-        if (used && slot.absentPolicy === 'zero') add('info', 'files', 'absent:' + slot.id, '"' + slot.label + '" is not added yet, so everything from it counts as 0',
-          'Every student gets 0 for the parts that use this file until you add it.', { slot: slot.id });
+        if (used && slot.absentPolicy === 'zero') {
+          const parts = comps.filter(c => c.type === 'columns' && c.slot === slot.id).map(c => c.name || c.id);
+          // For a bonus sheet nobody signed this is a note. For a file that grades come from it changes every student's grade.
+          add(parts.length ? 'warn' : 'info', 'files', 'absent:' + slot.id, '"' + slot.label + '" is not added yet, so everything from it counts as 0',
+            parts.length ? 'Every student gets 0 for ' + parts.slice(0, 4).join(', ') + ', and the grades and letters are worked out with that 0 as if it were final. Confirm only if that is really what you want to send; if the scores are still to come, choose "Not done yet" instead.'
+              : 'Every student gets 0 for the parts that use this file until you add it.', { slot: slot.id, sig: parts.length ? [slot.id, parts] : null });
+        }
         else if (used && slot.absentPolicy === 'pending') {
           pendingSlots[slot.id] = true;
           add('info', 'files', 'absent:' + slot.id, '"' + slot.label + '" is marked as not done yet',
             'Nothing that needs this file is worked out. In the Canvas file those cells keep the placeholder Canvas already has, and no final letter is given. Add the file when it exists.', { slot: slot.id });
         } else if (used) add('block', 'files', 'nofile:' + slot.id, 'Add the file for "' + slot.label + '"', 'Your setup uses scores from it. If it does not exist yet, mark it as not done yet.', { slot: slot.id });
+        return;
+      }
+      const pickedOdd = f.table.guessed && f.table.headerRow > 0 && slot.keyHeaders && slot.keyHeaders.length &&
+        slot.keyHeaders.every(h => f.table.headers.indexOf(h) >= 0 && String(f.table.rawHeaders[f.table.headers.indexOf(h)] || '').trim() && !GB.keyLikeName(h));
+      if (GB.headerLooksLikeData(f.table, roster) || pickedOdd) {
+        add('block', 'files', 'header:' + slot.id, 'Is row ' + f.table.headerRow + ' of "' + slot.label + '" really the column names?',
+          'It holds ' + f.table.rawHeaders.filter(x => String(x).trim()).slice(0, 3).map(x => '"' + String(x).trim().slice(0, 20) + '"').join(', ') +
+          ', which looks like a student or a score. If the sheet has no row of column names, say so, otherwise that first student is lost.', { slot: slot.id });
         return;
       }
       const headers = f.table.headers;
@@ -575,15 +741,70 @@
       if (lk.rosterDupes.length) {
         const [a, b, key] = lk.rosterDupes[0];
         add('block', 'files', 'rosterdupe:' + slot.id, lk.rosterDupes.length + ' pair(s) of Canvas students share the same ' + (slot.keyField === 'name' ? 'name' : 'ID'),
-          'For example "' + roster.students[a].name + '" and "' + roster.students[b].name + '" both have "' + key + '". Match by a different column, or match those students by hand.', { slot: slot.id });
+          'For example "' + roster.students[a].name + '" and "' + roster.students[b].name + '" both have "' + key + '", so a row with that value could belong to either. Match this file on a different column.', { slot: slot.id });
       }
+      if (used && f.table.wideRows && f.table.wideRows.length) add('warn', 'files', 'wide:' + slot.id, f.table.wideRows.length + ' row(s) in "' + slot.label + '" have cells to the right of the last column name',
+        'For example row ' + f.table.wideRows[0] + '. If a comma inside an unquoted cell pushed that row over, its scores are being read from the wrong columns. Fix the file, or confirm if those extra cells are only notes.',
+        { slot: slot.id, sig: f.table.wideRows });
       if (lk.matchedRows === 0) add('block', 'files', 'nomatch:' + slot.id, 'No row in "' + slot.label + '" matches a student', 'The chosen columns do not line up. Pick a different pair.', { slot: slot.id });
       else if (lk.unmatched.length) add('block', 'files', 'unmatched:' + slot.id, lk.unmatched.length + ' row(s) in "' + slot.label + '" match nobody in Canvas',
         'Usually students who dropped. Match each one to a student or mark it as not in the class.', { slot: slot.id, rows: lk.unmatched });
+      if (lk.viaLoose) add('warn', 'files', 'loose:' + slot.id + ':' + lk.viaLoose, lk.viaLoose + ' row(s) in "' + slot.label + '" were matched only by the part of an email before the @',
+        'For example an address like jsmith@gmail.com was taken to be the Canvas login jsmith. That can be a different person. Check the rows tagged "close match" below, then confirm, or match on an ID column instead.',
+        { slot: slot.id, rows: lk.looseRows, sig: lk.looseRows });
       const missingActive = lk.missing.filter(i => !st.excluded[i] && !roster.students[i].isTest);
-      if (missingActive.length && usedGraded[slot.id]) {
-        add('info', 'files', 'missing:' + slot.id, missingActive.length + ' student(s) have no row in "' + slot.label + '" and are counted as 0',
-          'Their scores from this file are 0. If they are not really in the class, leave them out of the upload instead.', { slot: slot.id, students: missingActive });
+      if (missingActive.length && used) {
+        // A row that matches nobody and a student with no row may be the same person under another name or ID,
+        // so that combination has to be looked at. With no stray rows there is nothing ambiguous and a note is enough.
+        // That holds for bonus sheets too: a sign-in under a mistyped ID is a lost bonus, and maybe a lost letter.
+        const nobody = lk.unmatched.concat(lk.ignored).sort((a, b) => a - b);
+        // So may a second row for a student who already has one: a mistyped ID puts one student's row under another's name.
+        // (In a sign-in list, where rows are counted, several rows per student are normal and say nothing.)
+        const second = [];
+        if (usedGraded[slot.id] || sc.bonus.items.some(b => b.slot === slot.id && b.type !== 'count')) {
+          lk.dup.forEach(i => { lk.rowsByStudent.get(i).slice(1).forEach(r => second.push(r)); });
+        }
+        const stray = nobody.length + second.length;
+        const what = [nobody.length ? nobody.length + ' row(s) of that file match nobody' : '', second.length ? second.length + ' row(s) are a second row for a student who already has one' : ''].filter(Boolean).join(' and ');
+        if (stray) add('warn', 'files', 'missing:' + slot.id + ':' + missingActive.length + ':' + stray, missingActive.length + ' student(s) will get 0 from "' + slot.label + '", and ' + what,
+          (nobody.length ? 'A row that matches nobody may really be one of these students under another name or ID. ' : '') +
+          (second.length ? 'A second row for one student may really belong to one of these students, entered under the wrong ID. ' : '') + 'Compare the lists. Confirm only if they are different people.',
+          { slot: slot.id, students: missingActive, second, graded: !!usedGraded[slot.id], sig: [missingActive, nobody, second] });
+        else if (usedGraded[slot.id]) add('info', 'files', 'missing:' + slot.id, missingActive.length + ' student(s) have no row in "' + slot.label + '" and are counted as 0',
+          'Their scores from this file are 0. If they are not really in the class, leave them out of the upload instead.', { slot: slot.id, students: missingActive, graded: true });
+      }
+      if (used && slot.keyField !== 'name') {
+        const H = headers.map(h => h.trim().toLowerCase());
+        const { fi, li } = GB.nameCols(H);
+        let ni = -1;
+        ['name', 'full name', 'student name', 'student'].some(k => (ni = H.indexOf(k)) >= 0);
+        if ((fi >= 0 && li >= 0) || ni >= 0) {
+          const fold = t => String(t).replace(/[äÄ]/g, 'ae').replace(/[öÖ]/g, 'oe').replace(/[üÜ]/g, 'ue').replace(/ß/g, 'ss');
+          const words = t => GB.normName(t).split(' ').concat(GB.normName(fold(t)).split(' ')).filter(Boolean);      // Müller is Muller and Mueller
+          const off = [];
+          lk.rowsByStudent.forEach((rows, sIdx) => {
+            if (st.excluded[sIdx]) return;
+            const b = words(roster.students[sIdx].name);
+            rows.forEach(r => {
+              const fn = fi >= 0 && li >= 0 ? f.table.body[r][fi] + ' ' + f.table.body[r][li] : f.table.body[r][ni];
+              const a = /\p{L}/u.test(String(fn)) ? words(fn) : [];          // a cell with no letters is not a name
+              if (a.length && b.length && !a.some(x => b.indexOf(x) >= 0)) off.push([r, String(fn).trim(), sIdx]);
+            });
+          });
+          // A preferred first name shares the family name and passes. Nothing in common means the ID landed on someone else.
+          if (off.length) add('warn', 'files', 'namediff:' + slot.id + ':' + off.length, off.length + ' row(s) in "' + slot.label + '" have a name with nothing in common with the Canvas student they were matched to',
+            'For example row ' + f.table.rowNos[off[0][0]] + ': "' + off[0][1].slice(0, 40) + '" was matched by its ID to "' + roster.students[off[0][2]].name + '". A mistyped ID gives one student another student\'s scores. ' +
+            'Check those rows in "Check the matching" (tagged "name differs"), fix the match, or confirm that they are the same people.', { slot: slot.id, rows: off.map(x => x[0]), sig: off });
+        }
+      }
+      if (usedGraded[slot.id]) {
+        const inUse = dict();
+        comps.forEach(c => { if (c.type === 'columns' && c.slot === slot.id) (c.cols || []).forEach(col => { inUse[col.h] = true; }); });
+        sc.bonus.items.forEach(b => { if (b.slot === slot.id) { (b.cols || []).forEach(h => { inUse[h] = true; }); if (b.valueHeader) inUse[b.valueHeader] = true; } });
+        (slot.keyHeaders || []).forEach(h => { inUse[h] = true; });
+        const spare = f.an.cols.filter(c => c.score && !inUse[c.header] && !/^(total score|max points|total lateness)/i.test(c.header.trim())).map(c => c.header);
+        if (spare.length) add('info', 'files', 'unused:' + slot.id, spare.length + ' score column(s) in "' + slot.label + '" are not used by any part of the grade',
+          'Not counted: ' + spare.slice(0, 8).join(', ') + (spare.length > 8 ? ', and ' + (spare.length - 8) + ' more' : '') + '. If one of them is new this term and should count, add it on the Course grade step.', { slot: slot.id });
       }
       const dupActive = lk.dup.filter(i => !st.excluded[i]);
       const needsDupPolicy = usedGraded[slot.id] || sc.bonus.items.some(b => b.slot === slot.id && b.type !== 'count');
@@ -598,9 +819,10 @@
       if (!(k in colCache)) colCache[k] = st.files[slotId] ? st.files[slotId].table.headers.indexOf(header) : -1;
       return colCache[k];
     }
-    const badCells = dict(); // slot|header -> [{row, value}]
+    const badCells = dict(); // slot|header -> Map(row -> {row, value})
+    const pctCells = dict(); // slot|header -> Map(row -> text) of cells written as percentages
     /** -> undefined (student has no row), null (blank), number, or NaN (unreadable cell) */
-    function cell(slotId, sIdx, header) {
+    function cell(slotId, sIdx, header, max) {
       const lk = out.links[slotId];
       if (!lk) return undefined;
       const rows = lk.rowsByStudent.get(sIdx);
@@ -610,20 +832,28 @@
       const body = st.files[slotId].table.body;
       const pol = slotById[slotId].dupPolicy || 'first';
       const pick = rows.length === 1 || pol === 'first' ? [rows[0]] : pol === 'last' ? [rows[rows.length - 1]] : rows;
-      let acc = null;
+      let acc = null, unreadable = false;
       for (const r of pick) {
         const raw = String(body[r][c]).trim();
-        const v = /^[-\u2010-\u2015\u2212]+$/.test(raw) ? null : GB.num(raw);     // "-" or "--" is how some exports show an empty score
+        let v = /^[-\u2010-\u2015\u2212]+$/.test(raw) ? null : GB.num(raw);     // "-" or "--" is how some exports show an empty score
         if (v === null) continue;
+        const of = max != null && isFinite(max) && max > 0 ? Number(max) : null;
+        if (isNaN(v) && GB.pct(raw) != null && of != null) {
+          // "85%" means 85% of what the column is out of, and the person has to confirm that reading. With nothing
+          // to be a percentage of, it is not a number this page can read: it is reported like any other bad cell.
+          v = GB.pct(raw) / 100 * of;
+          const k = slotId + '\u0000' + header;
+          (pctCells[k] = pctCells[k] || new Map()).set(r, { text: raw, of, as: v });
+        }
         if (isNaN(v)) {
           const k = slotId + '\u0000' + header;
-          (badCells[k] = badCells[k] || []).push({ row: st.files[slotId].table.rowNos[r], value: body[r][c] });
-          if (!(sc.acks && sc.acks['bad:' + slotId + ':' + header])) return NaN;
+          (badCells[k] = badCells[k] || new Map()).set(r, { row: st.files[slotId].table.rowNos[r], value: body[r][c] });
+          if (!badAck('bad:' + slotId + ':' + header)) unreadable = true;      // keep reading: every bad cell is listed, whatever the answer was
           continue;
         }
         acc = acc === null ? v : pol === 'sum' ? acc + v : Math.max(acc, v);
       }
-      return acc;
+      return unreadable ? NaN : acc;
     }
 
     /* ---- validate components ---- */
@@ -661,17 +891,41 @@
         }
         const twice = c.cols.map(col => col.h.replace(/ \(\d+\)$/, '')).filter(h => (f.table.dupHeaders || []).indexOf(h) >= 0);
         if (twice.length) add('warn', 'formula', 'dupcol:' + c.id + ':' + twice[0], '"' + slotById[c.slot].label + '" has more than one column named "' + twice[0] + '"',
-          'The first is kept as "' + twice[0] + '" and later ones are numbered. Check that "' + label + '" uses the right one, then confirm.', where);
+          'The first is kept as "' + twice[0] + '" and later ones are numbered. Check that "' + label + '" uses the right one, then confirm.', Object.assign({ sig: [c.slot, c.cols.map(col => col.h)] }, where));
         let noMax = [], varies = [];
+        const badMax = [], maxDiff = [];
         info.cols = c.cols.map(col => {
           const a = f.an.byHeader[col.h];
-          const max = col.max != null && col.max !== '' ? Number(col.max) : a.max;
+          const typed = col.max != null && col.max !== '';
+          if (typed && !(isFinite(Number(col.max)) && Number(col.max) > 0)) badMax.push(col.h);
+          else if (typed && a.max != null && isFinite(a.max) && Math.abs(Number(col.max) - a.max) > 1e-9) maxDiff.push([col.h, Number(col.max), a.max]);
+          const max = typed ? Number(col.max) : a.max;
           if (max == null || !isFinite(max) || max <= 0) noMax.push(col.h);
-          if (a.maxVaries && (col.max == null || col.max === '')) varies.push(col.h);
+          if (a.maxVaries) varies.push(col.h);
           return { h: col.h, max };
         });
-        const drop = Number(c.drop) || 0;
+        if (badMax.length) {
+          add('block', 'formula', 'colmax:' + n, 'The maximum typed for ' + badMax.slice(0, 3).map(h => '"' + h + '"').join(', ') + ' in "' + label + '" is not a positive number',
+            'Type the points that column is out of using digits and a decimal point, for example 8.5, or clear the box to use the value from the file.', where);
+          info.ok = false; compsOk = false;
+        }
+        if (maxDiff.length) add('warn', 'formula', 'maxdiff:' + c.id, 'In "' + label + '", the maximum you typed for "' + maxDiff[0][0] + '" is ' + maxDiff[0][1] + ', but the file says ' + maxDiff[0][2],
+          (maxDiff.length > 1 ? 'The same goes for ' + (maxDiff.length - 1) + ' more column(s). ' : '') + 'The typed value is used. If it was typed for an earlier file, clear the box to use what this file says. Confirm only if the typed value is right.',
+          Object.assign({ sig: [c.slot, maxDiff] }, where));
+        const dropTyped = !(c.drop === '' || c.drop == null);
+        const dropOk = !dropTyped || (typeof c.drop !== 'boolean' && String(c.drop).trim() !== '' && Number.isInteger(Number(c.drop)) && Number(c.drop) >= 0);
+        const drop = dropTyped && dropOk ? Number(c.drop) : 0;
+        const twiceSel = c.cols.map(col => col.h).filter((h, i, a) => a.indexOf(h) !== i);
+        if (twiceSel.length) {
+          add('block', 'formula', 'colsdup:' + n, '"' + label + '" lists the column "' + twiceSel[0] + '" more than once', 'It would be counted twice. Pick the columns again.', where);
+          info.ok = false; compsOk = false;
+        }
         const customDenom = c.denom != null && c.denom !== '' ? Number(c.denom) : null;
+        if (customDenom != null && drop > 0) {
+          add('block', 'formula', 'denomdrop:' + n, '"' + label + '" has both an "Out of" value and "Drop the lowest"',
+            'When a score is dropped, what the rest is out of comes from the columns that remain, so the typed value would be ignored. Clear one of the two.', where);
+          info.ok = false; compsOk = false;
+        }
         if (customDenom != null && (!isFinite(customDenom) || customDenom <= 0)) { add('block', 'formula', 'denom:' + n, 'The "out of" value for "' + label + '" must be a positive number', '', where); info.ok = false; compsOk = false; }
         if (noMax.length && (customDenom == null || drop > 0)) {
           add('block', 'formula', 'nomax:' + n, 'How many points is "' + label + '" out of?',
@@ -679,8 +933,12 @@
           info.ok = false; compsOk = false;
         }
         if (varies.length) add('warn', 'formula', 'maxvaries:' + c.id, 'Max points differ between students for ' + varies.slice(0, 3).join(', '),
-          'The most common value is used for everyone in "' + label + '". Confirm, or type the max points yourself.', where);
-        if (drop < 0 || drop >= c.cols.length || Math.floor(drop) !== drop) { add('block', 'formula', 'drop:' + n, '"' + label + '" drops ' + c.drop + ' of ' + c.cols.length + ' scores', 'The number dropped must be a whole number smaller than the number of columns.', where); info.ok = false; compsOk = false; }
+          'In the file, different students have different maximums in that column. For everyone in "' + label + '" the page uses one value: the one you typed, or the most common one in the file when nothing is typed. Confirm that one maximum for everyone is right.',
+          Object.assign({ sig: [c.slot, varies, info.cols] }, where));
+        if (drop > 0 && !noMax.length && info.cols.some(col => col.max !== info.cols[0].max)) add('warn', 'formula', 'dropmix:' + c.id, '"' + label + '" drops the lowest of scores that are out of different amounts',
+          'The score dropped is the one with the lowest percentage. When columns are out of different amounts that is not always the choice that gives the highest grade, and other gradebooks may drop a different one. Confirm that this is the rule you want.',
+          Object.assign({ sig: [drop, info.cols] }, where));
+        if (!dropOk || drop >= c.cols.length) { add('block', 'formula', 'drop:' + n, '"' + label + '" drops ' + String(c.drop).slice(0, 12) + ' of ' + c.cols.length + ' scores', 'The number dropped must be a whole number, 0 or more, and smaller than the number of columns.', where); info.ok = false; compsOk = false; }
         info.drop = drop; info.customDenom = customDenom;
       }
     });
@@ -741,13 +999,9 @@
     if (scaleOk && Number(scale[scale.length - 1].min) > 0) {
       add('block', 'scale', 'scale-bottom', 'What letter does a grade below ' + scale[scale.length - 1].min + '% get?', 'The lowest row must have a cutoff of 0 so every grade gets a letter.'); scaleOk = false;
     }
-    if (sc.rounding.mode === 'round' && !(Number(sc.rounding.decimals) >= 0 && Number(sc.rounding.decimals) <= 6)) { add('block', 'scale', 'round-dec', 'Rounding needs between 0 and 6 decimal places', ''); scaleOk = false; }
-    const roundPct = p => sc.rounding.mode === 'round' ? Number(GB.fmt(p, Number(sc.rounding.decimals))) : p;
-    const letterIdx = p => {
-      const pr = roundPct(p);
-      for (let i = 0; i < scale.length; i++) if (pr + EPS >= Number(scale[i].min)) return i;
-      return scale.length - 1;
-    };
+    if (sc.rounding.mode === 'round' && !validDecimals(sc.rounding.decimals)) { add('block', 'scale', 'round-dec', 'Rounding needs a whole number of decimal places from 0 to 6', ''); scaleOk = false; }
+    const roundPct = p => roundForLetter(sc, p);
+    const letterIdx = p => exactLetterIndex(scale, roundPct(p));
 
     /* ---- validate bonus ---- */
     const rule = sc.bonus.rule;
@@ -757,6 +1011,7 @@
       const label = b.name || 'Bonus ' + (n + 1);
       const scaleNum = Number(b.scale);
       if (b.scale === '' || b.scale == null || !isFinite(scaleNum)) { add('block', 'bonus', 'bscale:' + n, 'Enter how many points each unit of "' + label + '" is worth', '', where); bonusOk = false; }
+      else if (scaleNum < 0) add('warn', 'bonus', 'bscaleneg:' + b.id, '"' + label + '" is multiplied by a negative number', 'Every point of it takes bonus away. Confirm that ' + scaleNum + ' is intended.', Object.assign({ sig: scaleNum }, where));
       if (!b.slot || !slotById[b.slot]) { add('block', 'bonus', 'bslot:' + n, 'Choose which file "' + label + '" comes from', '', where); bonusOk = false; return; }
       const f = st.files[b.slot];
       if (!f) { if (slotById[b.slot].absentPolicy !== 'zero') bonusOk = false; return; }
@@ -773,16 +1028,22 @@
     if (rule.mode === 'step') {
       if (rule.threshold === '' || rule.threshold == null || !isFinite(Number(rule.threshold))) { add('block', 'bonus', 'rule-threshold', 'Enter the bonus cutoff', 'How many bonus points does a student need for the letter to move up?'); bonusOk = false; }
       if (!(Number(rule.steps) >= 1) || Math.floor(Number(rule.steps)) !== Number(rule.steps)) { add('block', 'bonus', 'rule-steps', 'Enter how many steps the letter moves up', 'A whole number, usually 1.'); bonusOk = false; }
-      if (!sc.bonus.items.length) add('warn', 'bonus', 'rule-noitems', 'The bonus rule is on, but nothing earns bonus points', 'Add a bonus source or turn the rule off.');
+      const thr = Number(rule.threshold);
+      if (rule.threshold !== '' && rule.threshold != null && isFinite(thr) && (rule.op === '>=' ? thr <= 0 : thr < 0)) add('warn', 'bonus', 'rule-low', 'With a bonus cutoff of ' + thr + ', every student moves up',
+        'A student with no bonus points at all has ' + (rule.op === '>=' ? 'at least ' : 'more than ') + thr + ', so every letter is raised. Confirm only if that is what you want.', { sig: [rule.op, thr] });
+      if (!sc.bonus.items.length) add('warn', 'bonus', 'rule-noitems', 'The bonus rule is on, but nothing earns bonus points', 'Add a bonus source or turn the rule off.', { sig: [rule.mode, rule.op, rule.threshold, rule.steps] });
     } else if (rule.mode === 'points') {
       if (rule.pointsPer === '' || rule.pointsPer == null || !isFinite(Number(rule.pointsPer))) { add('block', 'bonus', 'rule-per', 'Enter how many percentage points one bonus point adds', ''); bonusOk = false; }
+      else if (Number(rule.pointsPer) < 0) add('warn', 'bonus', 'rule-perneg', 'One bonus point is set to take percentage points away', 'It is set to ' + Number(rule.pointsPer) + ', so bonus lowers the grade. Confirm that this is intended.', { sig: Number(rule.pointsPer) });
       if (rule.cap !== '' && rule.cap != null && !(Number(rule.cap) >= 0)) { add('block', 'bonus', 'rule-cap', 'The bonus cap must be a number, or left empty for no cap', ''); bonusOk = false; }
     }
 
     /* ---- per student ---- */
     const lowest = scale.length - 1;
     let bumpLowestAffected = 0;
-    const blanks = dict(), negCells = dict(), overCells = dict(), bonusNeg = dict(), bonusOver = dict();
+    const filled = dict();          // part|column -> how many students have a row, and how many of them a score
+    const mostCols = dict();        // part -> how many students have a score in any of its columns, and in more than one
+    const blanks = dict(), negCells = dict(), overCells = dict(), bonusNeg = dict(), bonusOver = dict(), formulaRange = dict(), partRange = dict(), availMax = dict();
     roster.students.forEach(s => {
       const res = { i: s.i, name: s.name, section: s.section, ids: s.ids, isTest: s.isTest, excluded: !!st.excluded[s.i],
         comps: dict(), percent: null, letterIdx: null, letter: '', bonus: { total: null, items: dict() }, bonusPct: 0,
@@ -803,21 +1064,30 @@
               if (!issues.some(x => x.key === 'feval:' + id)) add('block', 'formula', 'feval:' + id, 'The formula "' + (c.name || id) + '" divides by zero for at least one student', 'First seen for ' + s.name + '.');
             }
             if (r.value != null && !isFinite(r.value)) r.value = null;
+            if (r.value != null && (r.value < -EPS || r.value > 1 + EPS)) (formulaRange[id] = formulaRange[id] || new Set()).add(s.i);
           } else if (info.absent) {
             r.value = 0; r.points = 0; r.note = 'File not added yet: counted as zero';
           } else if (info.ok) {
             const slot = slotById[c.slot];
             let unreadable = false, noRow = false;
             const items = info.cols.map(col => {
-              let v = cell(c.slot, s.i, col.h);
+              let v = cell(c.slot, s.i, col.h, col.max);
               let blank = false;
-              if (v === undefined) { noRow = true; v = 0; }
+              let none = false;
+              if (v !== undefined) { const k = id + '\u0000' + col.h, seen = filled[k] || (filled[k] = { rows: 0, n: 0 }); seen.rows++; if (v !== null) seen.n++; }
+              if (v === undefined) { noRow = true; none = true; v = 0; }
               else if (v === null) { v = 0; blank = true; (blanks[id] = blanks[id] || new Set()).add(s.i); }
               else if (isNaN(v)) { unreadable = true; v = null; }
               else if (v < 0) (negCells[id] = negCells[id] || new Set()).add(s.i);
               else if (col.max != null && isFinite(col.max) && v > col.max + EPS) (overCells[id] = overCells[id] || new Set()).add(s.i);
-              return { h: col.h, v, max: col.max, blank };
+              return { h: col.h, v, max: col.max, blank, none };
             });
+            if (!noRow) {
+              const have = items.filter(it => !it.blank && !it.none).length;
+              const m = mostCols[id] || (mostCols[id] = { any: 0, multi: 0 });
+              if (have >= 1) m.any++;
+              if (have >= 2) m.multi++;
+            }
             r.detail = items;
             if (noRow) r.note = 'No row in "' + slot.label + '": counted as zero';
             if (!unreadable && items.every(it => it.v != null)) {
@@ -829,7 +1099,16 @@
               }
               r.points = kept.reduce((a, it) => a + it.v, 0);
               r.denom = info.customDenom != null && info.drop === 0 ? info.customDenom : kept.reduce((a, it) => a + it.max, 0);
+              if (info.customDenom != null) {      // the most any one student could have scored in the columns they have a score in
+                const avail = items.reduce((a, it) => a + (it.blank || it.none ? 0 : it.max), 0);
+                if (!(availMax[id] >= avail)) availMax[id] = avail;
+              }
               r.value = r.points / r.denom;
+              // A part worth more than all of itself, or less than nothing. Without a typed "Out of" that can only come
+              // from a cell above its maximum or below zero, which has its own question. With a typed "Out of" it is
+              // asked about on its own, because the typed number may simply be too small.
+              const explained = info.customDenom == null && ((overCells[id] && overCells[id].has(s.i)) || (negCells[id] && negCells[id].has(s.i)));
+              if ((r.value > 1 + EPS || r.value < -EPS) && !explained) (partRange[id] = partRange[id] || new Map()).set(s.i, r.value);
             }
           }
           env[id] = r.value;
@@ -854,11 +1133,11 @@
           let v = 0;
           if (b.type === 'columns') {
             for (const h of b.cols) {
-              const x = cell(b.slot, s.i, h);
+              const a = st.files[b.slot] ? st.files[b.slot].an.byHeader[h] : null;      // no file and "count it as 0": every cell is absent
+              const x = cell(b.slot, s.i, h, a ? a.max : null);
               if (x != null && isNaN(x)) { known = false; continue; }
               if (x == null) continue;
               v += x;
-              const a = st.files[b.slot].an.byHeader[h];
               if (x < 0) (bonusNeg[b.id] = bonusNeg[b.id] || new Set()).add(s.i);
               else if (a && a.max != null && x > a.max + EPS) (bonusOver[b.id] = bonusOver[b.id] || new Set()).add(s.i);
             }
@@ -883,7 +1162,7 @@
       /* letters */
       if (res.percent != null && scaleOk) {
         res.letterIdx = letterIdx(res.percent);
-        res.letter = scale[res.letterIdx].letter;
+        res.letter = String(scale[res.letterIdx].letter).trim();
         res.finalPercent = res.percent; res.finalLetterIdx = res.letterIdx;
         const bonusKnown = res.bonus.total != null;
         if (rule.mode === 'step' && bonusOk && bonusKnown) {
@@ -902,7 +1181,7 @@
         }
         if (rule.mode !== 'none' && !(bonusOk && bonusKnown)) { res.finalLetterIdx = null; res.finalPercent = null; }
         if (res.finalLetterIdx != null) {
-          res.finalLetter = scale[res.finalLetterIdx].letter;
+          res.finalLetter = String(scale[res.finalLetterIdx].letter).trim();
           res.bumped = res.finalLetterIdx < res.letterIdx;
           const margin = Number(sc.nearMargin);
           if (margin > 0 && res.finalLetterIdx > 0 && res.finalLetterIdx === res.letterIdx) {
@@ -916,34 +1195,98 @@
     /* ---- issues that depend on the data ---- */
     Object.keys(badCells).forEach(k => {
       const [slotId, header] = k.split('\u0000');
-      const list = badCells[k];
-      const acked = sc.acks && sc.acks['bad:' + slotId + ':' + header];
-      add(acked ? 'info' : 'block', 'files', 'bad:' + slotId + ':' + header,
-        list.length + ' cell(s) in "' + header + '" are not numbers' + (acked ? ' and are counted as zero' : ''),
-        'In "' + slotById[slotId].label + '", for example row ' + list[0].row + ' contains "' + String(list[0].value).slice(0, 60) + '". Cell contents are never run as formulas. Fix the file, or count those cells as zero.',
-        { slot: slotId, header, ackable: !acked });
+      const list = Array.from(badCells[k].values());
+      const key = 'bad:' + slotId + ':' + header;
+      // The answer "count those cells as zero" is about these cells and no others.
+      const sig = hashText(JSON.stringify(list.map(x => [x.row, String(x.value)])));
+      const acked = badAck(key) && sc.acks[key] === sig;
+      if (badAck(key) && !acked) out.staleBad.push(key);
+      const isPct = GB.pct(list[0].value) != null;
+      issues.push({ level: acked ? 'info' : 'block', step: 'files', key, sig, slot: slotId, header, ackable: !acked,
+        title: list.length + ' cell(s) in "' + header + '" are not numbers' + (acked ? ' and are counted as zero' : ''),
+        detail: 'In "' + slotById[slotId].label + '", for example row ' + list[0].row + ' contains "' + String(list[0].value).slice(0, 60) + '". ' +
+          (isPct ? 'A percentage can only be read when the page knows what the column is out of, and nothing says so here. Give the column a maximum, fix the file, or count those cells as zero.'
+            : 'Cell contents are never run as formulas. Fix the file, or count those cells as zero.') });
+    });
+    Object.keys(pctCells).forEach(k => {
+      const [slotId, header] = k.split('\u0000');
+      const n = pctCells[k].size, first = pctCells[k].entries().next().value, p = first[1];
+      const shown = p.text.slice(0, 20);
+      add('warn', 'files', 'pct:' + slotId + ':' + n + ':' + header,
+        n + ' cell(s) in "' + header + '" are written as percentages',
+        'In "' + slotById[slotId].label + '", for example row ' + st.files[slotId].table.rowNos[first[0]] + ' contains "' + shown + '". ' +
+        'Each one is counted as that share of what the column is out of: "' + shown + '" of ' + GB.fmt(p.of, 4) + ' is ' + GB.fmt(p.as, 4) + ' points. Confirm if that is what the cells mean, or fix the file.',
+        { slot: slotId, header, sig: Array.from(pctCells[k].entries()).map(x => [x[0], x[1].text, x[1].of]) });
     });
     const compAt = id => comps.findIndex(x => x.id === id);
+    const colsOf = id => (compInfo[id] ? compInfo[id].cols : []);
+    comps.forEach((c, n) => {
+      if (c.type !== 'columns' || !compInfo[c.id] || !compInfo[c.id].ok) return;
+      const empty = compInfo[c.id].cols.map(col => col.h).filter(h => { const x = filled[c.id + '\u0000' + h]; return x && x.rows > 0 && x.n === 0; });
+      if (empty.length) add('warn', 'formula', 'allblank:' + c.id, 'Nobody has a score in ' + empty.slice(0, 3).map(h => '"' + h + '"').join(', ') + (empty.length > 3 ? ' and ' + (empty.length - 3) + ' more' : ''),
+        'A blank counts as 0, so every student gets 0 for it in "' + (c.name || c.id) + '". If it has not been graded yet, wait for the scores or take the column out of this part. Confirm only if everyone should get 0.',
+        { comp: n, sig: [c.slot, empty] });
+      const info = compInfo[c.id], seen = info.cols.map(col => filled[c.id + '\u0000' + col.h]).filter(Boolean);
+      // Several columns, and (almost) no student has a score in more than one of them: versions of one exam. With no
+      // "Out of", each student is graded out of all the versions together, which halves (or thirds) every score.
+      // One or two students with a score in two versions (a submission to the wrong one) do not change the picture.
+      const mc = mostCols[c.id] || { any: 0, multi: 0 };
+      if (info.customDenom == null && info.drop === 0 && seen.filter(x => x.n > 0).length >= 2 && mc.any >= 2 && mc.multi <= Math.max(mc.any >= 10 ? 1 : 0, Math.floor(0.05 * mc.any))) {
+        add('warn', 'formula', 'versions:' + c.id, (mc.multi ? 'Only ' + mc.multi + ' of ' + mc.any + ' students have' : 'No student has') + ' a score in more than one column of "' + (c.name || c.id) + '"',
+          'That is what versions of one exam look like. As set up, each student is graded out of ' + GB.fmt(info.cols.reduce((a, col) => a + col.max, 0), 4) + ', the columns added together. ' +
+          'If each student sat one version, type what one version is out of in "Out of". Confirm only if these really are separate assignments that each student did one of.', { comp: n, sig: [c.slot, info.cols] });
+      }
+      const few = info.cols.map(col => col.h).filter(h => { const x = filled[c.id + '\u0000' + h]; return x && x.rows >= 20 && x.n > 0 && x.n < 0.1 * x.rows; });
+      if (few.length) {
+        const x = filled[c.id + '\u0000' + few[0]];
+        add('warn', 'formula', 'fewscores:' + c.id, 'Only ' + x.n + ' of ' + x.rows + ' students have a score in "' + few[0] + '"' + (few.length > 1 ? ' (and ' + (few.length - 1) + ' more column(s) are like that)' : ''),
+          'Everyone else is blank there, and a blank counts as 0. If grading is not finished, wait for the scores. Confirm only if the others should get 0.', { comp: n, sig: [c.slot, few.map(h => [h, filled[c.id + '\u0000' + h].n])] });
+      }
+    });
+    comps.forEach((c, n) => {
+      const info = compInfo[c.id];
+      if (!info || !info.ok || c.type !== 'columns' || info.customDenom == null || !(c.id in availMax)) return;
+      if (info.cols.some(col => !(col.max != null && isFinite(col.max) && col.max > 0))) return;      // nothing known to compare the typed total with
+      const total = info.cols.reduce((a, col) => a + col.max, 0), d = info.customDenom, most = availMax[c.id];
+      // Fine: the typed total is what the columns add up to. Also fine: no student has scores worth more than it and
+      // someone has scores worth exactly it (two versions of an exam in two columns, each student sitting one).
+      if (Math.abs(d - total) < 1e-9 || Math.abs(d - most) < 1e-9) return;
+      add('warn', 'formula', 'denomdiff:' + c.id, '"' + (c.name || c.id) + '" is out of ' + d + ', but its columns add up to ' + GB.fmt(total, 4),
+        'The most any one student could have scored in the columns they have a score in is ' + GB.fmt(most, 4) + '. If "Out of" was typed for an earlier file, clear it to use what the columns add up to. Confirm only if ' + d + ' is right.',
+        { comp: n, sig: [d, info.cols, most] });
+    });
+    Object.keys(partRange).forEach(id => {
+      const n = compAt(id), c = comps[n], m = partRange[id];
+      const first = m.entries().next().value;
+      add('warn', 'formula', 'crange:' + id + ':' + m.size, m.size + ' student(s) get below 0% or above 100% for "' + (c.name || id) + '"',
+        'For example ' + roster.students[first[0]].name + ' gets ' + GB.fmt(first[1] * 100, 2) + '%. Check the "Out of" value and the maximum of each column. Confirm only if that is intended.',
+        { comp: n, students: Array.from(m.keys()), sig: [Array.from(m.entries()), colsOf(id), c.denom] });
+    });
+    Object.keys(formulaRange).forEach(id => {
+      const n = compAt(id), c = comps[n];
+      add('warn', 'formula', 'frange:' + id + ':' + formulaRange[id].size, formulaRange[id].size + ' student(s) get a result below 0% or above 100% from the formula "' + (c.name || id) + '"',
+        'A formula such as A + B adds two full parts together. If you meant an average, use avg(A, B). Confirm if a result outside 0 to 100% is intended.', { comp: n, students: Array.from(formulaRange[id]), sig: [Array.from(formulaRange[id]), c.formula] });
+    });
     Object.keys(negCells).forEach(id => {
       const n = compAt(id), c = comps[n];
       add('warn', 'formula', 'neg:' + id + ':' + negCells[id].size, negCells[id].size + ' student(s) have a negative score in "' + (c.name || id) + '"',
-        'A negative score lowers the grade. Confirm that it is intended, or fix the file.', { comp: n, students: Array.from(negCells[id]) });
+        'A negative score lowers the grade. Confirm that it is intended, or fix the file.', { comp: n, students: Array.from(negCells[id]), sig: [Array.from(negCells[id]), c.slot, colsOf(id)] });
     });
     Object.keys(overCells).forEach(id => {
       const n = compAt(id), c = comps[n];
       add('warn', 'formula', 'overcell:' + id + ':' + overCells[id].size, overCells[id].size + ' student(s) have a score above the maximum in "' + (c.name || id) + '"',
-        'A score is higher than what its column is out of. Confirm that this is extra credit, or fix the file.', { comp: n, students: Array.from(overCells[id]) });
+        'A score is higher than what its column is out of. Confirm that this is extra credit, or fix the file.', { comp: n, students: Array.from(overCells[id]), sig: [Array.from(overCells[id]), c.slot, colsOf(id)] });
     });
     sc.bonus.items.forEach((b, n) => {
       if (bonusNeg[b.id]) add('warn', 'bonus', 'bneg:' + b.id + ':' + bonusNeg[b.id].size, bonusNeg[b.id].size + ' student(s) have negative bonus points in "' + (b.name || b.id) + '"',
-        'Negative bonus takes points away. Confirm that it is intended, or fix the file.', { bonus: n, students: Array.from(bonusNeg[b.id]) });
+        'Negative bonus takes points away. Confirm that it is intended, or fix the file.', { bonus: n, students: Array.from(bonusNeg[b.id]), sig: [Array.from(bonusNeg[b.id]), b.slot, b.type, b.cols, b.valueHeader] });
       if (bonusOver[b.id]) add('warn', 'bonus', 'bover:' + b.id + ':' + bonusOver[b.id].size, bonusOver[b.id].size + ' student(s) have more bonus than a column allows in "' + (b.name || b.id) + '"',
-        'A value is higher than what its column is out of. Confirm that it is intended, or fix the file.', { bonus: n, students: Array.from(bonusOver[b.id]) });
+        'A value is higher than what its column is out of. Confirm that it is intended, or fix the file.', { bonus: n, students: Array.from(bonusOver[b.id]), sig: [Array.from(bonusOver[b.id]), b.slot, b.type, b.cols, b.valueHeader] });
     });
     const odd = roster.students.filter(x => x.formulaLike && !st.excluded[x.i]);
     if (odd.length) add('warn', 'roster', 'formula-text:' + odd.length, odd.length + ' student(s) have a name, ID or section that starts with =, +, - or @',
       'This page treats it as plain text and never runs it. A spreadsheet program could read it as a formula, so the results file writes those cells with a leading apostrophe. The Canvas file keeps them exactly as Canvas wrote them. Confirm to continue.',
-      { students: odd.map(x => x.i) });
+      { students: odd.map(x => x.i), sig: odd.map(x => x.i) });
     if (bumpLowestAffected) add('block', 'bonus', 'bump-lowest', bumpLowestAffected + ' student(s) have the lowest letter (' + scale[lowest].letter + ') and enough bonus to move up',
       'Should the bonus lift a ' + scale[lowest].letter + ' to ' + scale[Math.max(0, lowest - (Number(rule.steps) || 1))].letter + '? Answer yes or no.', { question: 'bump-lowest' });
     const tests = active.filter(s => s.isTest);
@@ -952,6 +1295,7 @@
     /* ---- export mapping ---- */
     const ex = sc.export.filter(e => e.kind && e.kind !== 'none');
     if (!ex.length) add('block', 'export', 'noexport', 'Choose what goes into which Canvas column', 'Nothing is mapped yet.');
+    if (!validDecimals(sc.exportDecimals)) add('block', 'export', 'edec', 'Decimal places in the file must be a whole number from 0 to 6', 'It is set to "' + String(sc.exportDecimals == null ? '' : sc.exportDecimals).slice(0, 12) + '".');
     const tseen = dict();
     sc.export.forEach((e, n) => {
       if (!e.kind || e.kind === 'none') return;
@@ -960,14 +1304,34 @@
       const key = String(e.name || '').trim().toLowerCase();
       if (key && tseen[key]) add('block', 'export', 'edup:' + n, 'Two upload columns are both called "' + label + '"', '', { exp: n });
       tseen[key] = true;
+      if (e.isNew && key) {
+        // Canvas matches columns by name and by the ID in brackets. A "new" column with the name of an existing one
+        // would be read by Canvas as that existing assignment.
+        const base = h => { const m = /^(.*\S)\s*\((\d+)\)$/.exec(h); return (m ? m[1] : h).trim().toLowerCase(); };
+        const clash = (st.rosterTable ? st.rosterTable.headers : roster.assignments.map(a => a.header)).find(h => h.trim().toLowerCase() === key || base(h) === key || base(h) === base(key));
+        if (clash) add('block', 'export', 'eclash:' + n, 'The new column "' + label + '" has the name of a column already in Canvas', 'Canvas would put these values into "' + clash + '". Map that column instead, or give the new column a different name.', { exp: n });
+      }
       if (!e.isNew && (e.c == null || e.c < 0)) add('block', 'export', 'elost:' + n, 'The Canvas column "' + label + '" is not in this Canvas export', 'It was in the setup you loaded. Pick the column again or remove it.', { exp: n });
+      const usable = kind => ex.some(x => x.kind === kind && String(x.name || '').trim() && (x.isNew || (x.c != null && x.c >= 0)));
+      if (e.kind === 'letter' && rule.mode !== 'none' && !usable('finalLetter')) add('warn', 'export', 'ebefore:' + key, '"' + label + '" gets the letter before bonus, and no column gets the final letter',
+        'The bonus rule can change letters, so Canvas would only ever see the letter without bonus. Set a column to "Final letter (with bonus)", or confirm that the letter before bonus is what you want to send.', { exp: n, sig: [key, e.kind, rule.mode] });
+      if (e.kind === 'percent' && rule.mode === 'points' && !usable('finalPercent')) add('warn', 'export', 'ebefore:' + key, '"' + label + '" gets the grade before bonus, and no column gets the grade with bonus',
+        'The bonus rule adds to the percentage, so Canvas would only ever see the grade without bonus. Set a column to "Course grade % with bonus", or confirm that the grade before bonus is what you want to send.', { exp: n, sig: [key, e.kind, rule.mode] });
+      if (e.kind === 'bonus' && !sc.bonus.items.length) add('warn', 'export', 'ebonusnone:' + key, '"' + label + '" gets the bonus total, but nothing earns bonus points', 'Every student would get 0. Add a bonus source, or confirm.', { exp: n, sig: [key] });
+      if (e.kind === 'finalPercent' && rule.mode !== 'points') add('block', 'export', 'ekind:' + n, '"' + label + '" is set to the grade with bonus added, but the bonus rule no longer adds to the grade',
+        'It would be filled with the grade without bonus. Pick what goes in this column again, or set it to "Leave unchanged".', { exp: n });
+      if (e.kind === 'finalLetter' && rule.mode === 'none') add('block', 'export', 'ekind:' + n, '"' + label + '" is set to the letter with bonus, but the bonus rule is switched off',
+        'It would be filled with the letter without bonus. Pick what goes in this column again, or set it to "Leave unchanged".', { exp: n });
       if (e.kind === 'component' && !comps.some(c => c.id === e.comp)) add('block', 'export', 'ecomp:' + n, '"' + label + '" is set to a part that no longer exists', 'Pick what to put in this column again.', { exp: n });
       if (e.kind === 'component' || e.kind === 'percent' || e.kind === 'finalPercent') {
         if (e.outOf === '' || e.outOf == null || !(Number(e.outOf) > 0)) add('block', 'export', 'eout:' + n, 'How many points is "' + label + '" out of in Canvas?', 'The value is scaled to that many points.', { exp: n });
-        else if (e.canvasPoints != null && Math.abs(Number(e.outOf) - e.canvasPoints) > 1e-9) add('warn', 'export', 'eoutdiff:' + n + ':' + e.outOf, '"' + label + '" is scaled to ' + e.outOf + ' points, but Canvas says it is out of ' + e.canvasPoints, 'Confirm that the difference is intended.', { exp: n });
+        else if (!e.isNew && e.canvasPoints == null) add('warn', 'export', 'epoints:' + key, 'Canvas does not say how many points "' + label + '" is out of',
+          'Its Points Possible cell is empty or not a number, so the page cannot check the scaling. The values are scaled to ' + e.outOf + ' points. Confirm that this is what the column is out of in Canvas.', { exp: n, sig: [key, e.kind, e.comp || '', Number(e.outOf)] });
+        else if (e.canvasPoints != null && Math.abs(Number(e.outOf) - e.canvasPoints) > 1e-9) add('warn', 'export', 'eoutdiff:' + key, '"' + label + '" is scaled to ' + e.outOf + ' points, but Canvas says it is out of ' + e.canvasPoints, 'Confirm that the difference is intended.', { exp: n, sig: [key, e.kind, e.comp || '', Number(e.outOf), e.canvasPoints] });
       }
-      if ((e.kind === 'letter' || e.kind === 'finalLetter') && !e.isNew) add('warn', 'export', 'eletter:' + key, '"' + label + '" will receive letters',
-        'Canvas only accepts letters in a column whose "Display Grade as" is Letter Grade, and only letters from that column\'s grading scheme. Confirm that this column is set up that way.', { exp: n });
+      if (e.kind === 'letter' || e.kind === 'finalLetter') add('warn', 'export', 'eletter:' + key, '"' + label + '" will receive letters',
+        e.isNew ? 'Canvas creates a new column as an ordinary points column, and a points column does not take letters. Create the column in Canvas first, set its "Display Grade as" to Letter Grade, export the gradebook again and map that column. Confirm only if you are sure your Canvas accepts letters in a new column.'
+          : 'Canvas only accepts letters in a column whose "Display Grade as" is Letter Grade, and only letters from that column\'s grading scheme. Confirm that this column is set up that way.', { exp: n });
     });
 
     /* ---- which upload columns are ready on their own ---- */
@@ -985,8 +1349,8 @@
       ids.forEach(id => { const c = comps.find(x => x.id === id); if (c && c.type === 'columns' && c.slot) slots[c.slot] = true; });
       if (usesBonus) sc.bonus.items.forEach(b => { if (b.slot) slots[b.slot] = true; });
       const waiting = issues.filter(i => i.level !== 'info' && (
-        i.step === 'roster' || i.exp === n || (i.comp != null && idxs.indexOf(i.comp) >= 0) || (i.slot && slots[i.slot]) ||
-        (letters && i.step === 'scale') || (usesBonus && i.step === 'bonus') ||
+        i.step === 'roster' || i.exp === n || (i.key === 'edec' && !letters) || (i.comp != null && idxs.indexOf(i.comp) >= 0) || (i.slot && slots[i.slot]) ||
+        ((letters || e.kind === 'percent' || e.kind === 'finalPercent') && i.step === 'scale') || (usesBonus && i.step === 'bonus') ||
         (i.step === 'formula' && i.comp == null && (whole || !idsOk)))).map(i => i.title);
       const missing = active.filter(x => exportValue(e, out.students[x.i], sc) == null).length;
       const notDone = Object.keys(slots).filter(id => pendingSlots[id]).map(id => slotById[id].label);
@@ -1029,16 +1393,46 @@
     out.readyExceptNotDone = !out.ready && out.blocking === 0 && out.toConfirm === 0 && out.notDone.length > 0 && out.readyColumns.length > 0 &&
       out.columns.every(c => !c || c.ready || c.pending);
     return out;
-  };
+  }
 
   /* ================= output files ================= */
 
+  const validDecimals = v => v !== '' && v != null && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 6;
+  /** The percentage a letter is read from: the exact value, or the rounded one when the instructor chose rounding. */
+  function roundForLetter(sc, p) { return sc.rounding && sc.rounding.mode === 'round' && validDecimals(sc.rounding.decimals) ? Number(GB.fmt(p, Number(sc.rounding.decimals))) : p; }
+  /** Position in the scale of the first letter whose cutoff x reaches. */
+  function exactLetterIndex(scale, x) {
+    for (let i = 0; i < scale.length; i++) if (x + EPS >= Number(scale[i].min)) return i;
+    return scale.length - 1;
+  }
+  /**
+   * Write percent p (scaled by factor) with d decimals so that the written number never claims a better letter than
+   * the grade earned: 92.996 with an A cutoff of 93 is written 92.99, not 93.
+   */
+  function roundBelowCutoff(sc, p, factor, d) {
+    const base = roundForLetter(sc, p), scale = sc.scale || [];
+    let out = GB.fmt(base * factor, d);
+    const usable = scale.length > 1 && scale.every(x => isFinite(Number(x.min))) && factor > 0;
+    if (usable && exactLetterIndex(scale, Number(out) / factor) < exactLetterIndex(scale, base)) {
+      const f = Math.pow(10, d);
+      out = GB.fmt(Math.floor(base * factor * f + EPS) / f, d);
+    }
+    return out;
+  }
+  /** A course percentage as text for a table or file. */
+  GB.shownPercent = function (sc, p, d) { return p == null || !isFinite(p) ? '' : roundBelowCutoff(sc, p, 1, d); };
+
+  /** What goes into one cell of the upload, or null when it cannot be worked out. Never an empty string or "NaN". */
   function exportValue(e, r, sc) {
-    const d = Number(sc.exportDecimals);
+    const v = exportValueRaw(e, r, sc);
+    return v == null || v === '' || /NaN|Infinity/.test(String(v)) ? null : v;
+  }
+  function exportValueRaw(e, r, sc) {
+    const d = validDecimals(sc.exportDecimals) ? Number(sc.exportDecimals) : 2;
     switch (e.kind) {
       case 'component': { const c = r.comps[e.comp]; return c && c.value != null ? GB.fmt(c.value * Number(e.outOf), d) : null; }
-      case 'percent': return r.percent != null ? GB.fmt(r.percent / 100 * Number(e.outOf), d) : null;
-      case 'finalPercent': return r.finalPercent != null ? GB.fmt(r.finalPercent / 100 * Number(e.outOf), d) : null;
+      case 'percent': return r.percent != null ? roundBelowCutoff(sc, r.percent, Number(e.outOf) / 100, d) : null;
+      case 'finalPercent': return r.finalPercent != null ? roundBelowCutoff(sc, r.finalPercent, Number(e.outOf) / 100, d) : null;
       case 'letter': return r.letter || null;
       case 'finalLetter': return r.finalLetter || null;
       case 'bonus': return r.bonus.total != null ? GB.fmt(r.bonus.total, d) : null;
@@ -1046,6 +1440,8 @@
     return null;
   }
   GB.exportValue = exportValue;
+  /** How far below a cutoff, as text. A gap smaller than a hundredth is not shown as 0. */
+  GB.gapText = gap => (gap < 0.005 ? 'less than 0.01' : GB.fmt(gap, 2));
 
   /**
    * The file to upload to Canvas. It is the Canvas export itself: every column and every row, in the same order,
@@ -1058,26 +1454,30 @@
     const use = sc.export.map((e, n) => ({ e, n })).filter(x => x.e.kind && x.e.kind !== 'none' && (!only || only.indexOf(x.n) >= 0));
     const existing = use.filter(x => !x.e.isNew && x.e.c != null && x.e.c >= 0);
     const added = use.filter(x => x.e.isNew);
-    const width = t.rawHeaders.length;
-    const rows = [t.rawHeaders.concat(added.map(x => x.e.name))];
-    const studentAt = new Map();
-    an.students.forEach(x => studentAt.set(x.r, x.i));
+    // Start from the rows exactly as they were read: blank lines, trailing empty columns and all.
+    const rows = t.raw.map(r => r.slice());
+    const full = rows.reduce((a, r) => Math.max(a, r.length), 0);
+    const cell = (r, c, v) => { while (rows[r].length <= c) rows[r].push(''); rows[r][c] = v; };
+    if (added.length) {
+      rows.forEach((r, i) => { if (r.length === full || i === t.headerIdx) { while (r.length < full + added.length) r.push(''); } });
+      added.forEach((x, k) => {
+        cell(t.headerIdx, full + k, x.e.name);
+        if (an.pointsRow >= 0) cell(t.rawIdx[an.pointsRow], full + k, x.e.kind === 'letter' || x.e.kind === 'finalLetter' ? '0' : x.e.kind === 'bonus' ? '' : String(x.e.outOf));
+      });
+    }
     let count = 0;
-    const skipped = [];
-    t.body.forEach((src, r) => {
-      const row = src.slice(0, width).concat(added.map(() => ''));
-      if (r === an.pointsRow) added.forEach((x, k) => { row[width + k] = x.e.kind === 'letter' || x.e.kind === 'finalLetter' ? '0' : x.e.kind === 'bonus' ? '' : String(x.e.outOf); });
-      const sIdx = studentAt.get(r);
-      const rs = sIdx == null ? null : res.students[sIdx];
-      if (rs && !rs.excluded) {
-        let unknown = false;
-        existing.forEach(x => { const v = exportValue(x.e, rs, sc); if (v == null) unknown = true; else row[x.e.c] = v; });
-        added.forEach((x, k) => { const v = exportValue(x.e, rs, sc); if (v == null) unknown = true; else row[width + k] = v; });
-        if (unknown) skipped.push(sIdx); else count++;
-      }
-      rows.push(row);
+    const skipped = [], studentRows = [];
+    an.students.forEach(stu => {
+      const rs = res.students[stu.i];
+      if (!rs || rs.excluded) return;
+      const r = t.rawIdx[stu.r];
+      let unknown = false;
+      existing.forEach(x => { const v = exportValue(x.e, rs, sc); if (v == null) unknown = true; else cell(r, x.e.c, v); });
+      added.forEach((x, k) => { const v = exportValue(x.e, rs, sc); if (v == null) unknown = true; else cell(r, full + k, v); });
+      studentRows.push(r);
+      if (unknown) skipped.push(stu.i); else count++;
     });
-    return { rows, count, skipped, columns: use.length, written: existing.map(x => x.e.c).concat(added.map((x, k) => width + k)), csv: GB.toCSV(rows) };
+    return { rows, count, skipped, columns: use.length, studentRows, written: existing.map(x => x.e.c).concat(added.map((x, k) => full + k)), csv: GB.toCSV(rows) };
   };
 
   /** Everything the tool computed, one row per student, for the instructor's records. */
@@ -1087,19 +1487,20 @@
     sc.components.forEach(c => head.push((c.name || c.id) + ' (%)'));
     head.push('Course grade (%)', 'Letter before bonus');
     sc.bonus.items.forEach(b => head.push('Bonus: ' + (b.name || b.id)));
-    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Notes');
+    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Notes', 'Status');
     const rows = [head];
+    const status = r => (r.excluded ? 'left out of the upload' : res.ready ? 'final' : 'NOT FINAL: questions were still open when this file was made');
     res.students.forEach(r => {
       const row = [r.name, r.ids.id, r.ids.sisUserId, r.ids.sisLoginId, r.section, r.excluded ? 'yes' : ''];
       sc.components.forEach(c => row.push(r.comps[c.id] && r.comps[c.id].value != null ? GB.fmt(r.comps[c.id].value * 100, 4) : ''));
-      row.push(r.percent != null ? GB.fmt(r.percent, 4) : '', r.letter);
+      row.push(GB.shownPercent(sc, r.percent, 4), r.letter);
       sc.bonus.items.forEach(b => row.push(r.bonus.items[b.id] ? GB.fmt(r.bonus.items[b.id].worth, 4) : ''));
       const notes = [];
       if (r.bumped) notes.push('letter raised by bonus');
-      if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
+      if (r.near) notes.push(GB.gapText(r.near.gap) + ' below ' + r.near.letter);
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
-      row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', r.finalPercent != null ? GB.fmt(r.finalPercent, 4) : '', r.finalLetter,
-        r.percent == null && r.soFar ? GB.fmt(r.soFar.percent, 4) : '', notes.join('; '));
+      row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', GB.shownPercent(sc, r.finalPercent, 4), r.finalLetter,
+        r.percent == null && r.soFar ? GB.fmt(r.soFar.percent, 4) : '', notes.join('; '), status(r));
       rows.push(row.map(GB.safeCell));
     });
     return GB.toCSV(rows);
@@ -1193,24 +1594,24 @@
     sc.components.forEach(c => head.push((c.name || c.id) + ' (%)'));
     head.push('Course grade (%)', 'Letter before bonus');
     sc.bonus.items.forEach(b => head.push('Bonus: ' + (b.name || b.id)));
-    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Share of grade counted (%)', 'Notes');
+    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Share of grade counted (%)', 'Notes', 'Status');
     const grades = [head];
+    const status = r => (r.excluded ? 'left out of the upload' : res.ready ? 'final' : 'NOT FINAL: questions were still open when this file was made');
     res.students.forEach(r => {
       const row = [r.name, r.ids.id, r.ids.sisUserId, r.ids.sisLoginId, r.section, r.excluded ? 'no' : 'yes'];
       sc.components.forEach(c => row.push(r.comps[c.id] && r.comps[c.id].value != null ? n4(r.comps[c.id].value * 100) : ''));
-      row.push(n4(r.percent), r.letter);
+      row.push(r.percent == null ? '' : Number(GB.shownPercent(sc, r.percent, 4)), r.letter);
       sc.bonus.items.forEach(b => row.push(r.bonus.items[b.id] ? n4(r.bonus.items[b.id].worth) : ''));
       const notes = [];
       if (r.bumped) notes.push('letter raised by bonus');
-      if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
+      if (r.near) notes.push(GB.gapText(r.near.gap) + ' below ' + r.near.letter);
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
-      row.push(n4(r.bonus.total), n4(r.finalPercent), r.finalLetter, r.soFar ? n4(r.soFar.percent) : '', r.soFar ? n4(r.soFar.weight) : '', notes.join('; '));
+      row.push(n4(r.bonus.total), r.finalPercent == null ? '' : Number(GB.shownPercent(sc, r.finalPercent, 4)), r.finalLetter, r.soFar ? n4(r.soFar.percent) : '', r.soFar ? n4(r.soFar.weight) : '', notes.join('; '), status(r));
       grades.push(row);
     });
 
     const up = GB.buildCanvasCSV(st, res, res.readyColumns || []);
-    const meta = st.roster ? st.roster.metaRows.length : 0;
-    const upload = up.columns ? up.rows.map((row, r) => row.map((v, c) => { const x = GB.num(v); return r > meta && up.written.indexOf(c) >= 0 && x != null && !isNaN(x) ? x : v; })) : [['No Canvas column is ready yet.']];
+    const upload = up.columns ? up.rows.map((row, r) => row.map((v, c) => { const x = GB.num(v); return up.studentRows.indexOf(r) >= 0 && up.written.indexOf(c) >= 0 && x != null && !isNaN(x) ? x : v; })) : [['No Canvas column is ready yet.']];
 
     const s = res.stats || {}, p = s.percent || {}, sf = s.soFar || {};
     const sum = [['Grade Transfer results'], ['Made on', madeOn || ''], [], ['Students graded', s.graded || 0], ['Left out', s.excluded || 0]];
@@ -1298,15 +1699,16 @@
       label: text(x.label, x.id),
       keyHeaders: Array.isArray(x.keyHeaders) && x.keyHeaders.length && x.keyHeaders.every(h => typeof h === 'string') ? x.keyHeaders : null,
       keyField: oneOf(x.keyField, GB.ROSTER_FIELDS.map(f => f[0]), null),
-      headerRow: typeof x.headerRow === 'number' && x.headerRow >= 0 ? x.headerRow : null,
-      dupPolicy: oneOf(x.dupPolicy, ['first', 'last', 'max', 'sum'], null),
+      headerRow: keep && typeof x.headerRow === 'number' && x.headerRow >= 0 ? x.headerRow : null,      // about one file: a setup never carries it
+      dupPolicy: keep ? oneOf(x.dupPolicy, ['first', 'last', 'max', 'sum'], null) : null,      // an answer about one file's duplicate rows, not a rule
       missingPolicy: null,                                               // no longer used: a student with no row counts as 0
       absentPolicy: keep ? oneOf(x.absentPolicy, ['zero', 'pending'], null) : null
     }));
     sc.components = o.components.map(x => Object.assign({}, x, {
       id: text(x.id, ''), name: text(x.name, ''), type: x.type === 'formula' ? 'formula' : 'columns', slot: typeof x.slot === 'string' ? x.slot : null,
       cols: (Array.isArray(x.cols) ? x.cols : []).filter(c => typeof c === 'string' || (isObj(c) && typeof c.h === 'string'))
-        .map(c => (typeof c === 'string' ? { h: c, max: null } : Object.assign({}, c, { max: c.max === undefined ? null : c.max }))),
+        .map(c => (typeof c === 'string' ? { h: c, max: null } : Object.assign({}, c, { max: c.max === undefined ? null : c.max })))
+        .filter((c, i, a) => a.findIndex(q => q.h === c.h) === i),
       denom: x.denom === undefined ? null : x.denom, drop: x.drop == null ? 0 : x.drop, formula: text(x.formula, ''), weight: x.weight === undefined ? '' : x.weight
     }));
     sc.bonus = {
@@ -1318,11 +1720,15 @@
       })),
       rule: Object.assign({}, b.bonus.rule, isObj(o.bonus) && isObj(o.bonus.rule) ? o.bonus.rule : {})
     };
+    if (sc.bonus.rule.mode != null && ['none', 'step', 'points'].indexOf(sc.bonus.rule.mode) < 0)
+      notes.push('The bonus rule in this file ("' + String(sc.bonus.rule.mode).slice(0, 20) + '") is not one this version knows, so the bonus is set to do nothing. Set it again on the Bonus step.');
     sc.bonus.rule.mode = oneOf(sc.bonus.rule.mode, ['none', 'step', 'points'], 'none');
     sc.bonus.rule.op = oneOf(sc.bonus.rule.op, ['>', '>='], '>');
     if (sc.bonus.rule.bumpLowest !== true && sc.bonus.rule.bumpLowest !== false) sc.bonus.rule.bumpLowest = null;
     sc.scale = Array.isArray(o.scale) && o.scale.length ? o.scale.map(x => Object.assign({}, x, { letter: text(x.letter, ''), min: x.min === undefined ? '' : x.min })) : b.scale;
     sc.rounding = Object.assign({}, b.rounding, isObj(o.rounding) ? o.rounding : {});
+    if (sc.rounding.mode != null && ['none', 'round'].indexOf(sc.rounding.mode) < 0)
+      notes.push('The rounding rule in this file ("' + String(sc.rounding.mode).slice(0, 20) + '") is not one this version knows, so no rounding is applied. Check it on the Letter grades step.');
     sc.rounding.mode = oneOf(sc.rounding.mode, ['none', 'round'], 'none');
     if (o.nearMargin === undefined) sc.nearMargin = b.nearMargin;
     if (o.exportDecimals === undefined) sc.exportDecimals = b.exportDecimals;
@@ -1366,7 +1772,7 @@
     Object.keys(o.excluded || {}).forEach(k => { if (/^\d+$/.test(k) && o.excluded[k]) excluded[k] = true; });
     return {
       session: { v: GB.FILE_FORMAT, at: typeof o.at === 'number' && isFinite(o.at) ? o.at : 0, step: text(o.step, 'roster'), rosterName: text(o.rosterName, 'Canvas export'),
-        rosterRows: o.rosterRows ? cells(o.rosterRows) : null, files, excluded, scheme: got.scheme },
+        rosterRows: o.rosterRows ? cells(o.rosterRows) : null, rosterBom: o.rosterBom === true, files, excluded, scheme: got.scheme },
       notes: notes.concat(got.notes)
     };
   };
@@ -1380,13 +1786,38 @@
     const cols = roster.assignments.filter(x => !x.readOnly);
     scheme.export.forEach(e => {
       if (e.isNew) return;
-      const hit = cols.find(x => x.header === e.name) || cols.find(x => base(x.header) === base(e.name));
+      let hit = cols.find(x => x.header === e.name);
+      if (!hit) {
+        const same = cols.filter(x => base(x.header) === base(e.name));
+        if (same.length === 1) hit = same[0];          // two columns with that name: the page cannot know which, so it asks
+      }
       if (hit) { e.name = hit.header; e.c = hit.c; e.canvasPoints = hit.points; } else e.c = null;
     });
   };
 
+  /**
+   * Forget every answer that was given about one file: "count those cells as zero", confirmed negative or
+   * oversized scores, confirmed zeros and matches. Called when that file is replaced, removed or re-matched,
+   * because the answer was about data that is no longer there.
+   */
+  GB.dropAnswersFor = function (scheme, slotId) {
+    const acks = scheme.acks || {};
+    const slot = (scheme.slots || []).find(x => x.id === slotId);
+    if (slot) slot.dupPolicy = null;          // which of a student's rows counts was decided for the old file's rows
+    const parts = scheme.components.filter(c => c.type === 'columns' && c.slot === slotId).map(c => c.id);
+    const bonus = ((scheme.bonus && scheme.bonus.items) || []).filter(b => b.slot === slotId).map(b => b.id);
+    Object.keys(acks).forEach(k => {
+      const seg = k.split(':');
+      const about = (['bad', 'missing', 'loose', 'pct', 'wide', 'absent', 'namediff'].indexOf(seg[0]) >= 0 && seg[1] === slotId) ||
+        (['neg', 'overcell', 'dupcol', 'maxvaries', 'crange', 'dropmix', 'maxdiff', 'denomdiff', 'allblank', 'versions', 'fewscores'].indexOf(seg[0]) >= 0 && parts.indexOf(seg[1]) >= 0) ||
+        (['bneg', 'bover'].indexOf(seg[0]) >= 0 && bonus.indexOf(seg[1]) >= 0);
+      if (about) delete acks[k];
+    });
+  };
+
   /** What "Save setup" writes. The markers come first; every field of the setup follows unchanged. */
-  GB.packSetup = scheme => Object.assign({ app: 'grade-transfer-setup', v: GB.FILE_FORMAT, savedWith: GB.VERSION }, scheme, { v: GB.FILE_FORMAT });
+  GB.packSetup = scheme => Object.assign({ app: 'grade-transfer-setup', v: GB.FILE_FORMAT, savedWith: GB.VERSION }, scheme,
+    { v: GB.FILE_FORMAT, acks: {}, slots: (scheme.slots || []).map(x => Object.assign({}, x, { headerRow: null, dupPolicy: null, absentPolicy: null, missingPolicy: null })) });      // answers are about one class's data: they stay out of a setup
   /** What "Save work" and autosave write. */
   GB.packWork = snap => Object.assign({ app: 'grade-transfer-work', v: GB.FILE_FORMAT, savedWith: GB.VERSION }, snap, { v: GB.FILE_FORMAT });
 

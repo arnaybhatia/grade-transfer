@@ -39,16 +39,39 @@ All data in this repository, including the built-in sample class and the screens
 
 A Canvas column is only downloadable once every open question that touches it is answered. The page stops and asks when:
 
-- rows in a score file match nobody in Canvas (usually students who dropped): match each one by hand or mark it as not in the class
-- a student appears more than once in a file: use the first row, the last, the highest, or the sum
+- rows in a score file match nobody in Canvas (usually students who dropped): match each one by hand or mark it as not in the class. Either choice can be undone
+- a Canvas student would get 0 from a file that also has rows matching nobody: they may be the same person under another name or ID, so the zero has to be confirmed. The same goes when another student has two rows in that file (a mistyped ID puts one student's row under another's name), and for bonus sheets and sign-in lists, where the zero is a lost bonus
+- a row was matched only by the part of an email before the `@`: that can be a different person, so it has to be confirmed
+- the first row of a sheet looks like data instead of column names (a number, an e-mail address, a date with a time, a student's ID or name, or a student column whose "name" does not read like `Name`, `NetID`, `Email` and the like): is it really the header row?
+- a row was matched by its ID to a Canvas student whose name has nothing in common with the name in that row
+- a student appears more than once in a file: use the first row, the last row, the highest value in each column (taken column by column, so it can mix rows), or the rows added together
+- a row has cells to the right of the last column name (in a hand-made CSV, usually an unquoted comma that pushed the row's scores into the wrong columns)
 - a score cell is not a number (for example `EX`): fix the file or count it as zero
-- a file does not say what a column is out of
+- score cells are written as percentages (`85%`): each is counted as that share of what its column is out of, and that has to be confirmed
+- a file does not say what a column is out of, or the maximum you typed for a column differs from the one in the file
+- the "Out of" you typed for a part is not what its columns add up to (two versions of an exam in two columns, each student sitting one, is recognised and not questioned)
+- a "points per student" bonus does not say which column holds the points
+- a part has both an "Out of" value and "Drop the lowest", or "Drop the lowest" is not a whole number
+- a part drops the lowest of scores that are out of different amounts (see the rule under Grading rules)
+- a part comes out below 0% or above 100% for a student (for example an "Out of" smaller than what the columns add up to)
+- nobody, or only a handful of students, has a score in a column a part uses (not graded yet?), since a blank counts as 0
+- no student has a score in more than one column of a part and no "Out of" is typed: that is what versions of one exam look like, and each student would be graded out of all versions together
+- a formula gives a result below 0% or above 100% (for example `A + B` where `avg(A, B)` was meant)
+- the number of decimal places for the file is not a whole number from 0 to 6
 - a column your setup uses is missing from this term's file
 - weights do not add up to 100%
 - the bonus would lift the lowest letter (for example F to D-): yes or no
 - a formula mentions a part that does not exist, or parts refer to each other in a circle
 - letter cutoffs are out of order, duplicated, or leave some grades without a letter
 - a Canvas column is about to receive letters, or is scaled to a different number of points than Canvas lists
+- a new column has the name of a column that is already in Canvas (Canvas would write into the existing one)
+- a Canvas column has no usable Points Possible, so the scaling cannot be checked
+- a column is set to the grade or letter "with bonus" after the bonus rule was changed so that it no longer produces one
+- a column gets the letter or grade *before* bonus while the bonus rule changes it and no column gets the result
+- a column gets the bonus total while nothing earns bonus
+- the bonus cutoff is so low that every student passes it, including students with no bonus
+- a maximum typed for a column is not a number
+- a bonus source is multiplied by a negative number, or a bonus point is set to take percentage points away
 
 A value that cannot be fully worked out is never written to the Canvas file.
 
@@ -59,17 +82,20 @@ You do not need everything before you can use it. If the final exam has not happ
 - Every part that can be worked out is worked out. Parts that depend on something missing wait, and say what they are waiting for.
 - On **Send to Canvas**, each column is marked **Ready** or **Waiting**. The Canvas file always has every column; only the ready ones are filled in, and a waiting column keeps what Canvas already had. So you can upload homework now and the final later.
 - If a file does not exist yet (the final has not happened), mark it **Not done yet**. Everything that needs it is left as a placeholder: the Canvas file keeps what Canvas already has in those cells, nothing is written as 0, and no final letter is given. The page then shows "Ready, except what is not done yet" instead of an open question.
-- If nothing will ever come for a file (a bonus sheet nobody signed), choose **Count it as 0** instead. Either choice can be undone, and neither matters once the file is added.
+- If nothing will ever come for a file (a bonus sheet nobody signed), choose **Count it as 0** instead. For a file that grades come from, that choice gives every student a 0 that looks final, so it has to be confirmed. Either choice can be undone, and neither matters once the file is added.
 - **Review** shows the grade so far: the available parts re-scaled to 100, with how much of the grade that covers. No letter is given until the grade is complete.
-- An open question only holds up the columns it affects. An unanswered bonus question does not block the homework column.
+- An open question only holds up the columns it affects. An unanswered bonus question does not block the homework column. A question on the Letter grades step holds the letter columns and the course percentage, because the written percentage depends on the rounding rule and the cutoffs.
+- A file downloaded while something is still open says so in its name: `canvas_upload_PARTIAL_...` and `grade_results_NOT_FINAL_...`.
 
 ## Bad or tampered data
 
 Files are treated as text and numbers, never as instructions:
 
-- **Nothing in a cell is ever run.** A score cell holding `Max(100,score)`, `=1+1` or `=HYPERLINK(...)` is not a number, so it blocks until you fix the file or count it as zero. Excel formulas inside a workbook are ignored; only their saved values are read.
-- **Only finite plain numbers are scores.** `1e999`, `Infinity`, `100%`, `1,000` and `0x64` are all rejected instead of guessed at.
-- **Suspicious numbers need a yes.** A negative score, a score above what its column is out of, negative bonus, or two columns with the same name must each be confirmed before the download unlocks.
+- **Nothing in a cell is ever run.** A score cell holding `Max(100,score)`, `=1+1` or `=HYPERLINK(...)` is not a number, so it blocks until you fix the file or count it as zero. Excel formulas inside a workbook are ignored; only their saved values are read, and a formula with no saved value blocks instead of counting as an empty score.
+- **Settings you type are plain decimal numbers too.** A weight, cutoff, maximum or "Drop the lowest" typed as `0x10`, `8,5` or a word is refused, not interpreted.
+- **Only finite plain numbers are scores.** `1e999`, `Infinity`, `1,000` and `0x64` are all rejected instead of guessed at. The one other form that is understood is a plain percentage such as `85%`, which means 85% of what the column is out of and always has to be confirmed.
+- **Suspicious numbers need a yes.** A negative score, a score above what its column is out of, negative bonus, a formula result outside 0 to 100%, or two columns with the same name must each be confirmed before the download unlocks.
+- **A yes belongs to one situation.** Every confirmation is stored together with exactly what it was about: which students, which cells, which numbers. If any of that changes, the question comes back, even when the count is the same as before. Replace, remove or re-match a file and every answer given about it is forgotten, including which of a student's duplicate rows counts and which row holds the column names. A setup file never carries answers, only rules. When replacing or re-matching a file would throw away hand matches or confirmed questions, the page asks first.
 - **Names cannot inject anything.** Student names, section names, column names and file names are always shown as plain text, so HTML or script in them does nothing. Names that start with `=`, `+`, `-` or `@` are flagged, and the results file writes them with a leading apostrophe so a spreadsheet program will not run them. The Canvas file keeps those cells exactly as Canvas exported them.
 - **Formulas you type are limited.** The grade formulas accept only numbers, your parts' short names, `+ - * /` and `max`, `min`, `avg`, `sum`. They are parsed by the page, not executed as code, and are capped in length and nesting.
 - **Setup files are checked** before they are used, and a damaged one is refused.
@@ -78,21 +104,22 @@ Files are treated as text and numbers, never as instructions:
 
 ## Files it reads
 
-- CSV, TSV and semicolon-separated text, including quoted cells, embedded line breaks and a byte-order mark
-- Excel `.xlsx` workbooks (you pick the sheet)
+- CSV, TSV and semicolon-separated text, including quoted cells, embedded line breaks and a byte-order mark. UTF-8 is expected; a file that is not valid UTF-8 (a CSV saved by Excel on Windows) is read in the Western Windows encoding instead, so accented names survive
+- Excel `.xlsx` workbooks (you pick the sheet). A cell that Excel shows as a percentage is read as that percentage (`85%`), not as the 0.85 Excel stores. A workbook whose cells point at text missing from the file is refused with the sheet and cell named, instead of being read with blanks.
 - Cells pasted straight from Excel or Google Sheets
-- A title row above the column names is detected, and you can set the header row yourself
+- A title row above the column names is detected, and you can set the header row yourself. That choice belongs to the file it was made for: the next file is looked at fresh
 
-Students are matched on whichever pair of columns lines up best (for example Gradescope `SID` with Canvas `SIS Login ID`), ignoring case and surrounding spaces. Names match regardless of order, punctuation or accents (`Alder, Avery` matches `Avery Alder`). IDs are always treated as text, so leading zeros survive.
+Students are matched on whichever pair of columns lines up best (for example Gradescope `SID` with Canvas `SIS Login ID`), ignoring case and surrounding spaces. Columns whose values are identical to the Canvas IDs are always preferred. The part of an email before the `@` can also match a Canvas login, but only as a last resort, and every row matched that way is listed and has to be confirmed, because `jsmith@gmail.com` is not proof of being the login `jsmith`. Names match regardless of order, punctuation or accents (`Alder, Avery` matches `Avery Alder`). IDs are always treated as text, so leading zeros survive.
 
 ## Grading rules it supports
 
-- **Parts from columns:** add up any set of score columns, out of the max points in the file or a number you type, with an optional "drop the lowest N".
+- **Parts from columns:** add up any set of score columns, out of the max points in the file or a number you type, with an optional "drop the lowest N". The scores dropped are the ones with the lowest percentage. When the columns are out of different amounts that is not always the choice that gives the highest grade (other gradebooks may pick differently), so the page asks you to confirm the rule in that case.
 - **Parts from formulas:** `max`, `min`, `avg`, `sum`, `+ - * /` and parentheses over other parts, for rules like `max(MT1, avg(MT2, FINAL))`.
+- **Columns nobody uses:** score columns in a graded file that no part of the grade uses are listed in a note, so an assignment that is new this term is not overlooked.
 - **Weights:** any percentages. A weight of 0 keeps a part for information only.
 - **Bonus sources:** score columns, a points-per-student sheet, or a count of how many times a student appears in a sign-in list (optionally once per event).
 - **Bonus rule:** raise the letter by N steps past a cutoff (`more than` or `at least`), or add points to the percentage with an optional cap.
-- **Letters:** any scale, exact or rounded percentages. A grade exactly on a cutoff gets that letter, and floating-point noise cannot push a grade below a cutoff it actually reached.
+- **Letters:** any scale, exact or rounded percentages. A grade exactly on a cutoff gets that letter, and floating-point noise cannot push a grade below a cutoff it actually reached. A percentage shown on screen or written to a file is never rounded up across a cutoff the grade did not reach: 92.996 with an A cutoff of 93 is written as 92.99, not 93, so a percentage written out of 100 agrees with the letter. (If you scale a column to very few points with few decimals, such as out of 1 with one decimal, the written number is too coarse to show the letter either way.) With rounding switched on, the rounded percentage is the grade: it decides the letter and it is the number written to Canvas and to the results files.
 
 ## Saving: three different things
 
@@ -106,7 +133,7 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 - With autosave on, reopening the page in the same browser picks up where you stopped, on the same step.
 - Closing or reloading the tab with work open brings up the browser's "Leave site?" prompt first.
 - A work file contains student names, IDs and grades. Keep it where only you can open it and delete it when grades are done.
-- A setup file never contains student data. Opened next term, the page re-links everything it can and asks about anything that changed (a renamed assignment, a new Canvas column ID).
+- A setup file holds your rules and the *names of columns*, never rows of student data. (Give every sheet a row of column names. When the first row looks like data instead, or the column that identifies students is not named like one, the page asks before treating that row as names, so a student's values do not end up as "column names" in a setup.) Opened next term, the page finds each Canvas column again by name when only its ID changed, and asks when a column is missing, was renamed, or is worth a different number of points.
 - Nothing here is ever sent anywhere. On a shared computer, leave autosave off or use **Start over** when you finish.
 
 ### Files from older versions
@@ -114,28 +141,56 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 A setup file or work file saved by any released version opens in every later version, and so does work that an older version autosaved in the browser. The version is shown under the name at the top left and written into each saved file.
 
 - Anything a newer version added is filled in with its default when an older file is opened.
+- Older versions asked what to do with a Canvas student who has no row. Now such a student counts as 0, and the page asks for confirmation whenever the same file also has rows that match nobody. Work saved by an older version reopens with those questions.
+- A confirmation saved by an older version did not record what it was about. Where that matters (negative scores, scores above the maximum, cells counted as zero and the like) the question is asked once more.
+- If a file uses a bonus or rounding rule this version does not know, the page says so when it opens the file instead of quietly switching the rule off.
 - Opening a file from a *newer* version than the page you are using still works: it opens with a note, and anything the older page does not understand is left alone or ignored.
 - A setup file handed to **Open work**, or a work file handed to **Load setup**, is refused with a message naming the right button.
+- **Open work**, **Load setup** and choosing a different class list all ask before they replace what is open, and a file that cannot be opened changes nothing.
 
 ## The Canvas file
 
-The download is your Canvas export with data added. It has every column and every row of the export, in the same order, and only the grade cells you mapped are filled in. The Manual Posting and Points Possible rows, the read-only totals, the override columns, columns you did not map, and students you left out are exactly as Canvas wrote them. A column that is new to Canvas is added at the far right.
+The download is your Canvas export with data added. Every cell of the export is in the same place, including blank lines and empty columns at the end, and only the grade cells you mapped are filled in. The Manual Posting and Points Possible rows, the read-only totals, the override columns, columns you did not map, and students you left out keep the values Canvas wrote. A column that is new to Canvas is added at the far right. The file is always written as a standard comma-separated CSV in UTF-8, so quoting can differ from the original even though the values do not. It starts with a byte-order mark only if your export did.
 
 What counts as 0:
 
 - a blank score cell, or one that only holds a dash (`-`, `--`, `—`), which is how some exports show nothing submitted
-- a Canvas student who has no row in a score file (reported as a note, with the option to leave them out instead)
+- a Canvas student who has no row in a score file (reported as a note, or as a question to confirm when that file also has rows matching nobody). For a file that grades come from you can leave such students out of the upload instead; a bonus sheet never removes anyone from the upload
 - a whole file you chose to count as 0 for now
 
 Those are written to the file as `0`, not left blank. A cell that holds something else that is not a number is never guessed at: it blocks until you fix it or confirm it as 0.
 
-When importing (Grades, Import), Canvas shows every change before saving and marks grades that would go down in red. Read that screen. Letters import only into a column whose "Display Grade as" is Letter Grade and only if they are in that column's grading scheme. A column name Canvas does not recognise is offered as a new assignment.
+**Start from a fresh export.** The file holds every column as it was when you exported the gradebook. If someone changed a grade in Canvas after that export, uploading the file would put the old value back. If the gradebook may have changed, export it again, add the new export on step 1, and download again.
+
+When importing (Grades, Import), Canvas shows every change before saving and marks grades that would go down in red. Read that screen: it should list only the columns you filled in. If it lists any other column, stop and start again from a fresh export. Letters import only into a column whose "Display Grade as" is Letter Grade and only if they are in that column's grading scheme. A column name Canvas does not recognise is offered as a new assignment.
+
+### Before you send real grades
+
+The page checks its inputs; these checks are yours:
+
+1. Export the gradebook from Canvas right before you start, and do not let anyone edit grades in Canvas until you have imported.
+2. Give every hand-made sheet (attendance, sign-ins) a first row of column names.
+3. On **Score files**, read the "Check the matching" table of every file, and every question about students who get 0.
+4. On **Review**, read the "Where each part comes from" table (file, columns, out of, class average), then open two or three students you know and compare each part with your own calculation. Look at everyone marked close to a cutoff.
+5. Download the Excel copy of the results and keep it. It records what was sent.
+6. In Canvas, read the list of changes before you click Save. It should list only the columns you filled in.
+7. After importing, open the same two or three students in Canvas and check that the numbers and letters are the ones on the Review step.
+
+### Checking against a spreadsheet you already trust
+
+If you already work the grades out another way, compare every student before you upload. Download the results CSV, save your own sheet as CSV, and run this on your own computer:
+
+```
+python tools/compare_grades.py grade_results_2026-12-10.csv my_sheet.csv --their-id NetID --their-letter "Final Grade" --their-percent "Total %"
+```
+
+It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It reads the two files and prints; nothing is written or sent.
 
 ## Excel and CSV copies of the results
 
 For your own records you can download everything the page worked out, as an Excel workbook (`.xlsx`) or a CSV:
 
-- **Grades** sheet: one row per student with every part, the course grade, letters, bonus and notes. Scores are real numbers, IDs stay text so leading zeros survive.
+- **Grades** sheet: one row per student with every part, the course grade, letters, bonus, notes and a Status column that says `final` or `NOT FINAL` (questions were still open when the file was made). Scores are real numbers, IDs stay text so leading zeros survive.
 - **Canvas upload** sheet: the same data that goes to Canvas.
 - **Summary** sheet: class statistics, each part's weight and average, the letter counts, the bonus rule, and any questions that were still open.
 
