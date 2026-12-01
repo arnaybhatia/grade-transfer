@@ -90,6 +90,10 @@ b { font-weight: 600; }
 .save-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
 .save[data-state="off"] .save-dot { background: var(--text4); } .save[data-state="error"] .save-dot { background: var(--danger); }
 .side-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.side-group { display: flex; flex-direction: column; gap: 6px; }
+.side-label { font-size: 11.5px; line-height: 1.35; color: var(--text3); padding: 0 2px; }
+.side-label b { color: var(--text2); font-weight: 600; margin-right: 2px; }
+.linkish { border: 0; background: none; padding: 0; color: var(--accent-text); font-size: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .privacy { display: flex; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--text3); padding: 6px 4px 0; }
 .privacy b { color: var(--text2); }
 
@@ -297,10 +301,20 @@ ol.how b { color: var(--text); }
     </div>
     <nav class="stepper" id="nav" aria-label="Steps"></nav>
     <div class="side-foot">
-      <button class="save" id="saveStatus" data-act="saveInfo" title="Your work is saved in this browser as you go"><span class="save-dot"></span><span id="saveText">Autosave on</span></button>
-      <div class="side-row">
-        <button class="btn sm" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student data.">Save setup</button>
-        <label class="btn sm" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
+      <button class="save" id="saveStatus" data-act="saveInfo" title="Whether your work, student data included, is kept in this browser"><span class="save-dot"></span><span id="saveText">Autosave on</span></button>
+      <div class="side-group">
+        <div class="side-label"><b>Setup</b> your grading rules. No student data. <button class="linkish" data-act="setupInfo">What is the difference?</button></div>
+        <div class="side-row">
+          <button class="btn sm" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student names or grades.">Save setup</button>
+          <label class="btn sm" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
+        </div>
+      </div>
+      <div class="side-group">
+        <div class="side-label"><b>Work</b> everything, including student grades.</div>
+        <div class="side-row">
+          <button class="btn sm" data-act="saveWork" title="Download everything on this page, student names and grades included, to carry on later or on another computer">Save work</button>
+          <label class="btn sm" title="Open a work file you saved earlier">Open work<input type="file" accept=".json,application/json" id="workFile" hidden></label>
+        </div>
       </div>
       <div class="side-row">
         <button class="btn sm" data-act="theme" id="themeBtn" title="Switch between light, dark and your system setting">Theme</button>
@@ -941,17 +955,18 @@ ol.how b { color: var(--text); }
     /* ---- validate components ---- */
     const idSeen = dict();
     const compInfo = dict();
-    let compsOk = true;
+    let compsOk = true;      // kept for the validations below; the gates are idsOk / weightsOk / gradeOk
+    let idsOk = true, weightsOk = true;
     if (!comps.length) { add('block', 'formula', 'nocomps', 'Describe how the course grade is built', 'Add at least one graded part, such as Homework or Final exam.'); compsOk = false; }
     comps.forEach((c, n) => {
       const where = { comp: n };
       const label = c.name || c.id || 'Part ' + (n + 1);
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.id || '')) { add('block', 'formula', 'badid:' + n, '"' + label + '" needs a short name', 'Letters, digits and underscores only, starting with a letter, for example HW or FINAL.', where); compsOk = false; }
-      else if (FUNCS[c.id.toLowerCase()] === 1 || /^(__proto__|constructor|prototype)$/.test(c.id)) { add('block', 'formula', 'badid:' + n, 'The short name "' + c.id + '" is reserved', 'max, min, avg and sum are formula words. Pick another short name.', where); compsOk = false; }
-      else if (idSeen[c.id]) { add('block', 'formula', 'dupid:' + n, 'Two parts share the short name "' + c.id + '"', 'Each part needs its own short name.', where); compsOk = false; }
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.id || '')) { add('block', 'formula', 'badid:' + n, '"' + label + '" needs a short name', 'Letters, digits and underscores only, starting with a letter, for example HW or FINAL.', where); compsOk = false; idsOk = false; }
+      else if (FUNCS[c.id.toLowerCase()] === 1 || /^(__proto__|constructor|prototype)$/.test(c.id)) { add('block', 'formula', 'badid:' + n, 'The short name "' + c.id + '" is reserved', 'max, min, avg and sum are formula words. Pick another short name.', where); compsOk = false; idsOk = false; }
+      else if (idSeen[c.id]) { add('block', 'formula', 'dupid:' + n, 'Two parts share the short name "' + c.id + '"', 'Each part needs its own short name.', where); compsOk = false; idsOk = false; }
       idSeen[c.id] = true;
       const w = Number(c.weight);
-      if (c.weight === '' || c.weight == null || !isFinite(w) || w < 0) { add('block', 'formula', 'weight:' + n, 'Enter a weight for "' + label + '"', 'Use 0 if it is shown for information only.', where); compsOk = false; }
+      if (c.weight === '' || c.weight == null || !isFinite(w) || w < 0) { add('block', 'formula', 'weight:' + n, 'Enter a weight for "' + label + '"', 'Use 0 if it is shown for information only.', where); compsOk = false; weightsOk = false; }
       const info = compInfo[c.id] = { deps: [], ast: null, cols: [], denom: null, ok: true };
       if (c.type === 'formula') {
         try { info.ast = GB.parseFormula(c.formula); info.deps = GB.formulaVars(info.ast); }
@@ -994,37 +1009,44 @@ ol.how b { color: var(--text); }
     });
 
     /* ---- order formulas so each is computed after what it needs ---- */
+    // A part that cannot be worked out (missing file, missing column, broken formula) is skipped on its own;
+    // every other part is still computed, so partial results stay available.
     const order = [];
-    if (compsOk) {
+    if (idsOk) {
       const state = dict();
-      const visit = (id, trail) => {
-        if (state[id] === 2) return true;
+      const visit = (id, trail) => {          // true when this part can be computed
+        const info = compInfo[id];
+        if (state[id] === 2) return info.ok;
         if (state[id] === 1) {
-          add('block', 'formula', 'cycle', 'Formulas refer to each other in a circle', trail.concat(id).join(' -> ') + '.');
+          if (!issues.some(x => x.key === 'cycle')) add('block', 'formula', 'cycle', 'Formulas refer to each other in a circle', trail.concat(id).join(' -> ') + '.');
+          info.ok = false;
           return false;
         }
         state[id] = 1;
-        for (const d of compInfo[id].deps) {
+        for (const d of info.deps) {
           if (!compInfo[d]) {
             const n = comps.findIndex(c => c.id === id);
-            add('block', 'formula', 'unknownvar:' + n, 'The formula for "' + (comps[n].name || id) + '" mentions "' + d + '"', 'No part has that short name. Short names available: ' + comps.map(c => c.id).join(', ') + '.', { comp: n });
-            return false;
-          }
-          if (!visit(d, trail.concat(id))) return false;
+            if (!issues.some(x => x.key === 'unknownvar:' + n)) add('block', 'formula', 'unknownvar:' + n, 'The formula for "' + (comps[n].name || id) + '" mentions "' + d + '"', 'No part has that short name. Short names available: ' + comps.map(c => c.id).join(', ') + '.', { comp: n });
+            info.ok = false;
+          } else if (!visit(d, trail.concat(id))) info.ok = false;
         }
-        state[id] = 2; order.push(id);
-        return true;
+        state[id] = 2;
+        if (info.ok) order.push(id);
+        return info.ok;
       };
-      for (const c of comps) if (!visit(c.id, [])) { compsOk = false; break; }
+      comps.forEach(c => visit(c.id, []));
     }
     out.order = order;
 
     const wsum = comps.reduce((a, c) => a + (Number(c.weight) || 0), 0);
-    if (compsOk && comps.length) {
-      if (wsum <= 0) { add('block', 'formula', 'noweights', 'Every part has a weight of 0', 'At least one part must count toward the grade.'); compsOk = false; }
+    let gradeOk = idsOk && weightsOk && comps.length > 0;      // can the whole course grade be worked out?
+    if (gradeOk) {
+      if (wsum <= 0) { add('block', 'formula', 'noweights', 'Every part has a weight of 0', 'At least one part must count toward the grade.'); gradeOk = false; }
       else if (Math.abs(wsum - 100) > 1e-6) add('warn', 'formula', 'wsum:' + GB.fmt(wsum, 4), 'The weights add up to ' + GB.fmt(wsum, 4) + '%, not 100%',
         'Grades are computed exactly as entered, so the best possible grade is ' + GB.fmt(wsum, 4) + '%. Confirm if that is intended.');
     }
+    if (gradeOk) gradeOk = comps.every(c => !(Number(c.weight) > 0) || compInfo[c.id].ok);
+    out.gradeOk = gradeOk;
 
     /* ---- validate the letter scale ---- */
     const scale = sc.scale;
@@ -1087,13 +1109,13 @@ ol.how b { color: var(--text); }
     roster.students.forEach(s => {
       const res = { i: s.i, name: s.name, section: s.section, ids: s.ids, isTest: s.isTest, excluded: !!st.excluded[s.i],
         comps: dict(), percent: null, letterIdx: null, letter: '', bonus: { total: null, items: dict() }, bonusPct: 0,
-        finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, qualifies: false, near: null, notes: [] };
+        finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, qualifies: false, near: null, notes: [], soFar: null };
       out.students.push(res);
       if (res.excluded) return;
 
       /* graded parts */
       const env = dict();
-      if (compsOk) {
+      {
         for (const id of order) {
           const c = comps.find(x => x.id === id), info = compInfo[id];
           const r = res.comps[id] = { value: null, points: null, denom: null, detail: [], dropped: [], note: '' };
@@ -1133,15 +1155,17 @@ ol.how b { color: var(--text); }
           }
           env[id] = r.value;
         }
-        let pct = 0, known = true;
+        let pct = 0, known = gradeOk, sw = 0, sp = 0;
         for (const c of comps) {
           const w = Number(c.weight) || 0;
-          if (!w) continue;
+          if (!(w > 0)) continue;
           const v = res.comps[c.id] ? res.comps[c.id].value : null;
-          if (v == null) { known = false; break; }
-          pct += w * v;
+          if (v == null) { known = false; continue; }
+          pct += w * v; sw += w; sp += w * v;
         }
         if (known) res.percent = pct;
+        // What the grade looks like from the parts that exist so far, re-scaled to 100.
+        if (idsOk && weightsOk && sw > 0) res.soFar = { percent: sp / sw * 100, weight: sw };
       }
 
       /* bonus */
@@ -1267,6 +1291,30 @@ ol.how b { color: var(--text); }
         'Canvas only accepts letters in a column whose "Display Grade as" is Letter Grade, and only letters from that column\'s grading scheme. Confirm that this column is set up that way.', { exp: n });
     });
 
+    /* ---- which upload columns are ready on their own ---- */
+    const closure = id => { const seen = []; const walk = x => { if (seen.indexOf(x) >= 0 || !compInfo[x]) return; seen.push(x); compInfo[x].deps.forEach(walk); }; walk(id); return seen; };
+    const weightedIds = comps.filter(c => Number(c.weight) > 0).map(c => c.id);
+    out.columns = sc.export.map((e, n) => {
+      if (!e.kind || e.kind === 'none') return null;
+      const letters = e.kind === 'letter' || e.kind === 'finalLetter';
+      const usesBonus = e.kind === 'finalLetter' || e.kind === 'finalPercent' || e.kind === 'bonus';
+      const whole = e.kind !== 'component' && e.kind !== 'bonus';
+      const ids = [];
+      if (idsOk) (e.kind === 'component' ? [e.comp] : whole ? weightedIds : []).forEach(id => closure(id).forEach(x => { if (ids.indexOf(x) < 0) ids.push(x); }));
+      const idxs = ids.map(id => comps.findIndex(c => c.id === id));
+      const slots = dict();
+      ids.forEach(id => { const c = comps.find(x => x.id === id); if (c && c.type === 'columns' && c.slot) slots[c.slot] = true; });
+      if (usesBonus) sc.bonus.items.forEach(b => { if (b.slot) slots[b.slot] = true; });
+      const waiting = issues.filter(i => i.level !== 'info' && (
+        i.step === 'roster' || i.exp === n || (i.comp != null && idxs.indexOf(i.comp) >= 0) || (i.slot && slots[i.slot]) ||
+        (letters && i.step === 'scale') || (usesBonus && i.step === 'bonus') ||
+        (i.step === 'formula' && i.comp == null && (whole || !idsOk)))).map(i => i.title);
+      const missing = active.filter(x => exportValue(e, out.students[x.i], sc) == null).length;
+      if (!waiting.length && missing) waiting.push(missing === active.length ? 'It cannot be worked out yet' : missing + ' student(s) have no value yet');
+      return { ready: waiting.length === 0 && active.length > 0, waiting };
+    });
+    out.readyColumns = out.columns.map((c, n) => (c && c.ready ? n : -1)).filter(n => n >= 0);
+
     /* ---- summary ---- */
     const graded = out.students.filter(r => !r.excluded && !r.isTest);
     const unresolved = out.students.filter(r => !r.excluded && (r.percent == null || r.finalLetterIdx == null));
@@ -1278,6 +1326,8 @@ ol.how b { color: var(--text); }
     out.stats = {
       percent: GB.stats(graded.map(r => r.percent)), finalPercent: GB.stats(graded.map(r => r.finalPercent)),
       bonus: GB.stats(graded.map(r => r.bonus.total)),
+      soFar: GB.stats(graded.map(r => (r.soFar ? r.soFar.percent : null))),
+      soFarWeight: graded.reduce((a, r) => Math.max(a, r.soFar ? r.soFar.weight : 0), 0), totalWeight: wsum,
       comps: comps.reduce((o, c) => { o[c.id] = GB.stats(graded.map(r => (r.comps[c.id] ? r.comps[c.id].value : null))); return o; }, dict()),
       graded: graded.length, excluded: out.students.filter(r => r.excluded).length,
       bumped: graded.filter(r => r.bumped).length, qualifies: graded.filter(r => r.qualifies).length,
@@ -1312,12 +1362,13 @@ ol.how b { color: var(--text); }
   GB.exportValue = exportValue;
 
   /** The file to upload to Canvas: identity columns exactly as Canvas wrote them, plus the mapped columns. */
-  GB.buildCanvasCSV = function (st, res) {
+  GB.buildCanvasCSV = function (st, res, only) {
     const t = st.rosterTable, an = st.roster, sc = st.scheme;
     const idCols = ['student', 'id', 'sisUserId', 'sisLoginId', 'section'].map(k => an.cols[k]).filter(c => c >= 0).sort((a, b) => a - b);
     // Existing Canvas columns keep Canvas's own order; brand-new columns follow, in the order they were added.
-    const ex = sc.export.filter(e => e.kind && e.kind !== 'none')
-      .map((e, n) => ({ e, key: e.isNew || e.c == null ? 1e9 + n : e.c })).sort((a, b) => a.key - b.key).map(x => x.e);
+    // `only` (a list of positions in the setup's column list) limits the file to those columns: used for partial files.
+    const ex = sc.export.map((e, n) => ({ e, n })).filter(x => x.e.kind && x.e.kind !== 'none' && (!only || only.indexOf(x.n) >= 0))
+      .map(x => ({ e: x.e, key: x.e.isNew || x.e.c == null ? 1e9 + x.n : x.e.c })).sort((a, b) => a.key - b.key).map(x => x.e);
     const rows = [idCols.map(c => t.rawHeaders[c]).concat(ex.map(e => e.name))];
     an.metaRows.forEach(mr => {
       const src = t.body[mr];
@@ -1336,7 +1387,7 @@ ol.how b { color: var(--text); }
       rows.push(idCols.map(c => t.body[an.students[r.i].r][c]).concat(vals));
       count++;
     });
-    return { rows, count, skipped, csv: GB.toCSV(rows) };
+    return { rows, count, skipped, columns: ex.length, idColumns: idCols.length, csv: GB.toCSV(rows) };
   };
 
   /** Everything the tool computed, one row per student, for the instructor's records. */
@@ -1346,7 +1397,7 @@ ol.how b { color: var(--text); }
     sc.components.forEach(c => head.push((c.name || c.id) + ' (%)'));
     head.push('Course grade (%)', 'Letter before bonus');
     sc.bonus.items.forEach(b => head.push('Bonus: ' + (b.name || b.id)));
-    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Notes');
+    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Notes');
     const rows = [head];
     res.students.forEach(r => {
       const row = [r.name, r.ids.id, r.ids.sisUserId, r.ids.sisLoginId, r.section, r.excluded ? 'yes' : ''];
@@ -1357,10 +1408,140 @@ ol.how b { color: var(--text); }
       if (r.bumped) notes.push('letter raised by bonus');
       if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
-      row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', r.finalPercent != null ? GB.fmt(r.finalPercent, 4) : '', r.finalLetter, notes.join('; '));
+      row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', r.finalPercent != null ? GB.fmt(r.finalPercent, 4) : '', r.finalLetter,
+        r.percent == null && r.soFar ? GB.fmt(r.soFar.percent, 4) : '', notes.join('; '));
       rows.push(row.map(GB.safeCell));
     });
     return GB.toCSV(rows);
+  };
+
+  /* ================= Excel workbook (.xlsx) writer, no dependencies ================= */
+
+  const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  GB.crc32 = function (u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const utf8 = s => new TextEncoder().encode(s);
+
+  /** A plain zip archive (stored, not compressed) from [{ name, data: Uint8Array }]. */
+  function zipFiles(files) {
+    const parts = [], central = [];
+    let offset = 0;
+    files.forEach(f => {
+      const name = utf8(f.name), crc = GB.crc32(f.data), size = f.data.length;
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(12, 0x21, true);
+      lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true);
+      parts.push(new Uint8Array(lh.buffer), name, f.data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(14, 0x21, true);
+      ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+      central.push(new Uint8Array(ch.buffer), name);
+      offset += 30 + name.length + size;
+    });
+    const csize = central.reduce((a, b) => a + b.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csize, true); end.setUint32(16, offset, true);
+    const all = parts.concat(central, [new Uint8Array(end.buffer)]);
+    const out = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
+    let at = 0;
+    all.forEach(b => { out.set(b, at); at += b.length; });
+    return out;
+  }
+
+  const xmlEsc = v => String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  function sheetXml(sheet) {
+    const widths = [];
+    let body = '';
+    sheet.rows.forEach((row, r) => {
+      body += '<row r="' + (r + 1) + '">';
+      row.forEach((v, c) => {
+        if (v == null || v === '') return;
+        const ref = colLetter(c) + (r + 1), bold = (sheet.bold || []).indexOf(r) >= 0 ? ' s="1"' : '';
+        const len = String(v).length;
+        if (!widths[c] || len > widths[c]) widths[c] = len;
+        // Text is always written as text, never as a formula, so nothing in a name can run in Excel.
+        if (typeof v === 'number' && isFinite(v)) body += '<c r="' + ref + '"' + bold + '><v>' + v + '</v></c>';
+        else body += '<c r="' + ref + '"' + bold + ' t="inlineStr"><is><t xml:space="preserve">' + xmlEsc(v) + '</t></is></c>';
+      });
+      body += '</row>';
+    });
+    const cols = widths.length ? '<cols>' + Array.from(widths, (w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + Math.min(60, Math.max(9, (w || 0) + 2)) + '" customWidth="1"/>').join('') + '</cols>' : '';
+    const pane = sheet.freeze ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="' + sheet.freeze + '" topLeftCell="A' + (sheet.freeze + 1) + '" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' : '';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' + pane + cols + '<sheetData>' + body + '</sheetData></worksheet>';
+  }
+
+  /** sheets: [{ name, rows: [[text | number]], bold: [row indexes], freeze: rows to freeze }] -> Uint8Array of an .xlsx file. */
+  GB.buildXlsx = function (sheets) {
+    const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const names = [];
+    sheets.forEach((sh, i) => {
+      let n = String(sh.name || 'Sheet' + (i + 1)).replace(/[\[\]:*?\/\\]/g, ' ').slice(0, 31).trim() || 'Sheet' + (i + 1);
+      while (names.indexOf(n.toLowerCase()) >= 0) n = n.slice(0, 28) + ' ' + (i + 1);
+      names.push(n.toLowerCase()); sh.safeName = n;
+    });
+    const files = [
+      { name: '[Content_Types].xml', text: X + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        sheets.map((sh, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>' },
+      { name: '_rels/.rels', text: X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + rel + '/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'xl/workbook.xml', text: X + '<workbook xmlns="' + main + '" xmlns:r="' + rel + '"><sheets>' + sheets.map((sh, i) => '<sheet name="' + xmlEsc(sh.safeName) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', text: X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        sheets.map((sh, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + rel + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+        '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + rel + '/styles" Target="styles.xml"/></Relationships>' },
+      { name: 'xl/styles.xml', text: X + '<styleSheet xmlns="' + main + '"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' }
+    ].concat(sheets.map((sh, i) => ({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', text: sheetXml(sh) })));
+    return zipFiles(files.map(f => ({ name: f.name, data: utf8(f.text) })));
+  };
+
+  /** The results as a three-sheet workbook: every student, the Canvas upload, and a summary of the setup. */
+  GB.buildResultsWorkbook = function (st, res, madeOn) {
+    const sc = st.scheme, n4 = x => (x == null || !isFinite(x) ? '' : Number(GB.fmt(x, 4)));
+    const head = ['Student', 'Canvas ID', 'SIS User ID', 'SIS Login ID', 'Section', 'In upload'];
+    sc.components.forEach(c => head.push((c.name || c.id) + ' (%)'));
+    head.push('Course grade (%)', 'Letter before bonus');
+    sc.bonus.items.forEach(b => head.push('Bonus: ' + (b.name || b.id)));
+    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Share of grade counted (%)', 'Notes');
+    const grades = [head];
+    res.students.forEach(r => {
+      const row = [r.name, r.ids.id, r.ids.sisUserId, r.ids.sisLoginId, r.section, r.excluded ? 'no' : 'yes'];
+      sc.components.forEach(c => row.push(r.comps[c.id] && r.comps[c.id].value != null ? n4(r.comps[c.id].value * 100) : ''));
+      row.push(n4(r.percent), r.letter);
+      sc.bonus.items.forEach(b => row.push(r.bonus.items[b.id] ? n4(r.bonus.items[b.id].worth) : ''));
+      const notes = [];
+      if (r.bumped) notes.push('letter raised by bonus');
+      if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
+      Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
+      row.push(n4(r.bonus.total), n4(r.finalPercent), r.finalLetter, r.soFar ? n4(r.soFar.percent) : '', r.soFar ? n4(r.soFar.weight) : '', notes.join('; '));
+      grades.push(row);
+    });
+
+    const up = GB.buildCanvasCSV(st, res, res.readyColumns || []);
+    const meta = st.roster ? st.roster.metaRows.length : 0;
+    const upload = up.columns ? up.rows.map((row, r) => row.map((v, c) => { const x = GB.num(v); return r > meta && c >= up.idColumns && x != null && !isNaN(x) ? x : v; })) : [['No Canvas column is ready yet.']];
+
+    const s = res.stats || {}, p = s.percent || {}, sf = s.soFar || {};
+    const sum = [['Grade Transfer results'], ['Made on', madeOn || ''], [], ['Students graded', s.graded || 0], ['Left out', s.excluded || 0]];
+    if (p.n) sum.push(['Course grade: average (%)', n4(p.mean)], ['Course grade: median (%)', n4(p.median)], ['Course grade: lowest (%)', n4(p.min)], ['Course grade: highest (%)', n4(p.max)], ['Course grade: standard deviation', n4(p.sd)]);
+    else if (sf.n) sum.push(['The course grade is not complete yet.'], ['Grade so far: average (%)', n4(sf.mean)], ['Grade so far: median (%)', n4(sf.median)], ['Share of the grade counted so far (%)', n4(s.soFarWeight)]);
+    const bold = [0];
+    sum.push([]); bold.push(sum.length); sum.push(['Part', 'Short name', 'Weight (%)', 'Average (%)', 'Median (%)', 'Students with a value']);
+    sc.components.forEach(c => { const x = (s.comps && s.comps[c.id]) || {}; sum.push([c.name || c.id, c.id, Number(c.weight) || 0, x.n ? n4(x.mean * 100) : '', x.n ? n4(x.median * 100) : '', x.n || 0]); });
+    if (res.letterCounts && res.letterCounts.length && p.n) {
+      sum.push([]); bold.push(sum.length); sum.push(['Letter', 'Cutoff (%)', 'Before bonus', 'Final']);
+      res.letterCounts.forEach(x => sum.push([x.letter, x.min, x.before, x.after]));
+    }
+    const rule = sc.bonus.rule;
+    sum.push([]); bold.push(sum.length); sum.push(['Bonus']);
+    sc.bonus.items.forEach(b => sum.push([b.name || b.id, b.type === 'count' ? 'points per appearance' : 'multiplied by', Number(b.scale)]));
+    sum.push(['Rule', rule.mode === 'step' ? 'If total bonus is ' + (rule.op === '>=' ? 'at least ' : 'more than ') + rule.threshold + ', the letter moves up ' + rule.steps + ' step(s)' + (rule.bumpLowest === false ? ', except the lowest letter' : '')
+      : rule.mode === 'points' ? 'Each bonus point adds ' + rule.pointsPer + ' percentage points' + (rule.cap != null && rule.cap !== '' ? ', up to ' + rule.cap : '') : 'Bonus is reported only']);
+    const open = res.issues.filter(i => i.level !== 'info');
+    sum.push([]); bold.push(sum.length); sum.push([open.length ? 'Open questions when this file was made' : 'No open questions when this file was made']);
+    open.forEach(i => sum.push([i.level === 'block' ? 'Needs an answer' : 'Please confirm', i.title]));
+    return [{ name: 'Grades', rows: grades, bold: [0], freeze: 1 }, { name: 'Canvas upload', rows: upload, bold: [0], freeze: 1 }, { name: 'Summary', rows: sum, bold }];
   };
 
   /* ================= made-up sample data ================= */
@@ -1460,7 +1641,7 @@ ol.how b { color: var(--text); }
 
   const S = {
     step: 'roster', welcome: true, rosterName: '', rosterTable: null, roster: null, files: {}, excluded: {},
-    scheme: null, res: null, rosterRows: null, restoredAt: null, save: { on: true, at: null, error: false, gen: 0 },
+    scheme: null, res: null, rosterRows: null, restoredAt: null, save: { on: false, asked: false, at: null, error: false, gen: 0 },
     ui: { sort: { k: 'name', d: 1 }, q: '', filter: 'all', picker: null, pickQ: '', pickAll: false }
   };
 
@@ -1570,15 +1751,30 @@ ol.how b { color: var(--text); }
   function showSaveStatus() {
     const el = $('#saveStatus');
     if (!el) return;
-    $('#saveText').textContent = !S.save.on ? 'Autosave is off' : S.save.error ? 'Could not save' : (S.save.at && hasWork()) ? 'Saved at ' + clock(S.save.at) : 'Autosave is on';
+    $('#saveText').textContent = !S.save.asked ? 'Autosave: not chosen' : !S.save.on ? 'Autosave is off' : S.save.error ? 'Could not save' : (S.save.at && hasWork()) ? 'Saved at ' + clock(S.save.at) : 'Autosave is on';
     el.dataset.state = !S.save.on ? 'off' : S.save.error ? 'error' : 'on';
   }
+  /** A saved session is data like any other file: check its shape before touching the page. Throws when it is not valid. */
+  function assertSession(s) {
+    const bad = () => { throw new Error('This file is damaged or was not made by this page.'); };
+    if (!s || typeof s !== 'object' || s.v !== 1 || !s.scheme) bad();
+    normalizeScheme(JSON.parse(JSON.stringify(s.scheme)));
+    const rowsOk = r => Array.isArray(r) && r.length <= 200000 && r.every(x => Array.isArray(x) && x.length <= 5000);
+    if (s.rosterRows != null && !rowsOk(s.rosterRows)) bad();
+    const files = s.files == null ? {} : s.files;
+    if (typeof files !== 'object' || Array.isArray(files)) bad();
+    Object.keys(files).forEach(id => {
+      const f = files[id];
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(id) || /^(__proto__|constructor|prototype)$/.test(id) || !f || typeof f !== 'object' || !rowsOk(f.rows) || (f.manual != null && (typeof f.manual !== 'object' || Array.isArray(f.manual)))) bad();
+    });
+    if (s.excluded != null && (typeof s.excluded !== 'object' || Array.isArray(s.excluded))) bad();
+  }
   function applySession(s) {
-    if (!s || s.v !== 1 || !s.scheme || !Array.isArray(s.scheme.slots) || !Array.isArray(s.scheme.components)) return false;
+    assertSession(s);
     S.scheme = s.scheme; S.files = {};
     S.rosterName = ''; S.rosterTable = null; S.roster = null; S.rosterRows = null; S.excluded = {};
-    if (s.rosterRows) loadRoster(s.rosterName || 'Canvas export', s.rosterRows);
-    Object.keys(s.files || {}).forEach(id => { const f = s.files[id]; if (slotOf(id) && f && f.rows && loadSlot(id, f.name, f.rows)) S.files[id].manual = f.manual || {}; });
+    if (s.rosterRows) loadRoster(String(s.rosterName || 'Canvas export'), s.rosterRows);
+    Object.keys(s.files || {}).forEach(id => { const f = s.files[id]; if (slotOf(id) && f && f.rows && loadSlot(id, String(f.name || 'file'), f.rows)) S.files[id].manual = f.manual || {}; });
     if (S.roster) S.excluded = s.excluded || {};
     S.step = STEPS.some(x => x[0] === s.step) ? s.step : 'roster';
     S.welcome = false; S.save.at = s.at; S.restoredAt = s.at;
@@ -2243,7 +2439,9 @@ ol.how b { color: var(--text); }
     const t = [];
     if (r.excluded) t.push('<span class="tag">left out</span>');
     else {
-      if (r.percent == null || r.finalLetterIdx == null) t.push('<span class="tag bad">not computed yet</span>');
+      if (r.percent == null && r.soFar) t.push('<span class="tag">partial: ' + num(r.soFar.weight, 0) + '% of the grade</span>');
+      else if (r.percent == null) t.push('<span class="tag bad">not computed yet</span>');
+      else if (r.finalLetterIdx == null) t.push('<span class="tag">final letter waiting</span>');
       if (r.bumped) t.push('<span class="tag up">raised by bonus</span>');
       if (r.near) t.push('<span class="tag near">' + num(r.near.gap, 2) + ' below ' + esc(r.near.letter) + '</span>');
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) t.push('<span class="tag">' + esc(r.comps[id].note) + '</span>'); });
@@ -2262,7 +2460,7 @@ ol.how b { color: var(--text); }
       if (f === 'open') return !r.excluded && (r.percent == null || r.finalLetterIdx == null);
       return true;
     });
-    const val = r => k === 'name' ? r.name.toLowerCase() : k === 'section' ? r.section : k === 'percent' ? r.percent : k === 'bonus' ? r.bonus.total :
+    const val = r => k === 'name' ? r.name.toLowerCase() : k === 'section' ? r.section : k === 'percent' ? (r.percent != null ? r.percent : r.soFar ? r.soFar.percent : null) : k === 'bonus' ? r.bonus.total :
       k === 'letter' ? (r.letterIdx == null ? null : -r.letterIdx) : k === 'final' ? (r.finalLetterIdx == null ? null : -r.finalLetterIdx) : (r.comps[k.slice(2)] ? r.comps[k.slice(2)].value : null);
     rows = rows.slice().sort((a, b) => {
       const x = val(a), y = val(b);
@@ -2275,7 +2473,7 @@ ol.how b { color: var(--text); }
     return rows.map(r => '<tr class="click' + (r.excluded ? ' out' : '') + '" data-act="detail" data-i="' + r.i + '"><td><input type="checkbox" data-change="include" data-i="' + r.i + '"' + (r.excluded ? '' : ' checked') +
       ' aria-label="Include ' + esc(r.name) + ' in the upload"></td><td class="name">' + esc(r.name) + '<div class="small muted">' + esc(r.ids.sisLoginId || r.ids.sisUserId || r.ids.id) + '</div></td>' +
       sc.components.map(c => '<td class="n">' + (r.comps[c.id] ? pct(r.comps[c.id].value) : '–') + '</td>').join('') +
-      '<td class="n"><b>' + (r.percent == null ? '–' : num(r.percent, 2) + '%') + '</b></td><td>' + esc(r.letter) + '</td><td class="n">' + num(r.bonus.total, 2) + '</td><td><b>' + esc(r.finalLetter) + '</b></td><td>' + tagsFor(r) + '</td></tr>').join('');
+      '<td class="n"><b>' + (r.percent != null ? num(r.percent, 2) + '%' : r.soFar ? num(r.soFar.percent, 2) + '%</b> <span class="muted small">so far</span><b>' : '\u2013') + '</b></td><td>' + esc(r.letter) + '</td><td class="n">' + num(r.bonus.total, 2) + '</td><td><b>' + esc(r.finalLetter) + '</b></td><td>' + tagsFor(r) + '</td></tr>').join('');
   }
 
   function viewReview() {
@@ -2296,6 +2494,25 @@ ol.how b { color: var(--text); }
         '<div class="tile"><div class="k">Close to a cutoff</div><div class="v">' + st.near + '</div><div class="s">within ' + esc(sc.nearMargin) + ' points below</div></div></div>';
       h += '<div class="charts"><div class="card chart wide"><h3>Grade curve</h3><div class="sub">Course grade before bonus, one bar per percentage point, with the letter cutoffs</div>' + curveChart() + '</div>' +
         '<div class="card chart"><h3>Letter grades</h3><div class="sub">How many students get each letter</div>' + letterChart() + '</div>' +
+        '<div class="card chart"><h3>Each part of the grade</h3>' + boxChart() + '</div>';
+      const bv = S.res.students.filter(x => !x.excluded && !x.isTest && x.bonus.total != null).map(x => x.bonus.total);
+      if (sc.bonus.items.length && bv.length) h += '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount</div>' + bonusChart(bv) + '</div>';
+      h += '</div>';
+    } else if (st.soFar && st.soFar.n) {
+      const sf = st.soFar;
+      const waitingParts = sc.components.filter(c => Number(c.weight) > 0 && !(st.comps[c.id] && st.comps[c.id].n === st.graded));
+      h += '<div class="issue info"><div class="ico">' + SYM.info() + '</div><div><div class="kind">Partial results</div><div class="title">The course grade is not complete yet, so this shows the grade so far</div><div class="detail">' +
+        'It counts the parts that are available (' + num(st.soFarWeight, 2) + '% of the grade) and re-scales them to 100. Still waiting: ' +
+        esc(waitingParts.map(c => (c.name || c.id) + ' (' + num(Number(c.weight), 2) + '%)').join(', ') || 'nothing') + '. No letter grades are given until the grade is complete.</div></div></div>';
+      h += '<div class="tiles"><div class="tile"><div class="k">Students graded</div><div class="v">' + st.graded + '</div><div class="s">' + st.excluded + ' left out</div></div>' +
+        '<div class="tile"><div class="k">Average so far</div><div class="v">' + num(sf.mean, 1) + '%</div><div class="s">std. dev. ' + num(sf.sd, 1) + '</div></div>' +
+        '<div class="tile"><div class="k">Median so far</div><div class="v">' + num(sf.median, 1) + '%</div><div class="s">middle half ' + num(sf.q1, 1) + ' to ' + num(sf.q3, 1) + '</div></div>' +
+        '<div class="tile"><div class="k">Lowest to highest</div><div class="v">' + num(sf.min, 0) + ' \u2013 ' + num(sf.max, 0) + '%</div><div class="s">grade so far</div></div>' +
+        '<div class="tile"><div class="k">Share of grade counted</div><div class="v">' + num(st.soFarWeight, 0) + '%</div><div class="s">of ' + num(st.totalWeight, 0) + '% in total</div></div></div>';
+      const sv = S.res.students.filter(x => !x.excluded && !x.isTest && x.soFar).map(x => x.soFar.percent);
+      const lo = Math.max(0, Math.floor(Math.min.apply(null, sv) / 10) * 10), hi = Math.max(100, Math.ceil(Math.max.apply(null, sv) / 10) * 10);
+      h += '<div class="charts"><div class="card chart wide"><h3>Grade so far</h3><div class="sub">From the parts that are available, one bar per percentage point. Letter cutoffs are not drawn because the grade is not complete.</div>' +
+        histogram(sv, { W: 1000, H: 270, lo, hi, bin: 1, unit: '%', label: 'Histogram of the grade so far' }) + '</div>' +
         '<div class="card chart"><h3>Each part of the grade</h3>' + boxChart() + '</div>';
       const bv = S.res.students.filter(x => !x.excluded && !x.isTest && x.bonus.total != null).map(x => x.bonus.total);
       if (sc.bonus.items.length && bv.length) h += '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount</div>' + bonusChart(bv) + '</div>';
@@ -2324,7 +2541,8 @@ ol.how b { color: var(--text); }
       const w = Number(c.weight) || 0;
       h += '<tr><td>' + esc(c.name || c.id) + '<div class="small muted">' + esc(c.id) + '</div></td><td>' + how + '</td><td class="n">' + (x ? pct(x.value) : '–') + '</td><td class="n">' + num(w, 2) + '%</td><td class="n">' + (x && x.value != null && w ? num(w * x.value, 2) : '–') + '</td></tr>';
     });
-    h += '<tr><td colspan="4"><b>Course grade</b></td><td class="n"><b>' + (r.percent == null ? '–' : num(r.percent, 4) + '%') + '</b></td></tr></tbody></table>';
+    h += '<tr><td colspan="4"><b>' + (r.percent == null && r.soFar ? 'Grade so far, from the ' + num(r.soFar.weight, 2) + '% of the grade that is available' : 'Course grade') + '</b></td><td class="n"><b>' +
+      (r.percent != null ? num(r.percent, 4) + '%' : r.soFar ? num(r.soFar.percent, 4) + '%' : '\u2013') + '</b></td></tr></tbody></table>';
     h += '<p class="mt">Letter before bonus: <b>' + esc(r.letter || '–') + '</b></p>';
     if (sc.bonus.items.length) {
       h += '<h4>Bonus</h4><table><tbody>' + sc.bonus.items.map(b => { const x = r.bonus.items[b.id]; return '<tr><td>' + esc(b.name) + '</td><td class="n">' + (x ? num(x.raw, 2) + ' × ' + num(Number(b.scale), 2) + ' = ' + num(x.worth, 2) : '–') + '</td></tr>'; }).join('') +
@@ -2352,19 +2570,25 @@ ol.how b { color: var(--text); }
   const kindValue = e => (!e || !e.kind || e.kind === 'none' ? 'none' : e.kind === 'component' ? 'component:' + e.comp : e.kind);
   const numericKind = k => k === 'component' || k === 'percent' || k === 'finalPercent';
 
+  function colStatus(n) {
+    const c = n >= 0 && S.res.columns ? S.res.columns[n] : null;
+    if (!c) return '';
+    return c.ready ? '<span class="pill ok">Ready</span>' : '<span class="pill warn" data-tip="' + esc(c.waiting.slice(0, 6).join('\n')) + '">Waiting</span>';
+  }
+
   function viewExport() {
     const sc = S.scheme;
     let h = head('Send to Canvas', 'Choose which result goes into which Canvas column, then download the file and import it in Canvas.');
     if (!S.roster) return h + issuesFor('roster');
     const as = S.roster.assignments.filter(a => !a.readOnly && !a.blankHeader);
-    h += '<div class="card"><h3>Canvas columns</h3><div class="scroll"><table><thead><tr><th>Canvas column</th><th class="n">Points possible</th><th>What goes in it</th><th>Scaled to</th></tr></thead><tbody>' +
+    h += '<div class="card"><h3>Canvas columns</h3><div class="scroll"><table><thead><tr><th>Canvas column</th><th class="n">Points possible</th><th>What goes in it</th><th>Scaled to</th><th>Status</th></tr></thead><tbody>' +
       as.map(a => {
         const n = sc.export.findIndex(e => !e.isNew && e.c === a.c), e = n >= 0 ? sc.export[n] : null;
         return '<tr><td>' + esc(a.name) + (a.canvasId ? ' <span class="muted small">#' + esc(a.canvasId) + '</span>' : '') + '</td><td class="n">' + (a.points == null ? '–' : num(a.points, 2)) + '</td><td><select data-change="mapKind" data-c="' + a.c + '">' +
-          kindOptions(kindValue(e)) + '</select></td><td>' + (e && numericKind(e.kind) ? inp('scheme.export.' + n + '.outOf', e.outOf, { cls: 'num', num: true, nul: true }) + ' points' : '') + '</td></tr>';
+          kindOptions(kindValue(e)) + '</select></td><td>' + (e && numericKind(e.kind) ? inp('scheme.export.' + n + '.outOf', e.outOf, { cls: 'num', num: true, nul: true }) + ' points' : '') + '</td><td>' + colStatus(n) + '</td></tr>';
       }).join('') +
       sc.export.map((e, n) => !e.isNew ? '' : '<tr><td>' + inp('scheme.export.' + n + '.name', e.name, { ph: 'New column name' }) + ' <span class="tag">new in Canvas</span></td><td class="n">–</td><td><select data-change="mapKindNew" data-n="' + n + '">' +
-        kindOptions(kindValue(e)) + '</select> ' + btn('Remove', 'rmExport', { n }, 'ghost danger') + '</td><td>' + (numericKind(e.kind) ? inp('scheme.export.' + n + '.outOf', e.outOf, { cls: 'num', num: true, nul: true }) + ' points' : '') + '</td></tr>').join('') +
+        kindOptions(kindValue(e)) + '</select> ' + btn('Remove', 'rmExport', { n }, 'ghost danger') + '</td><td>' + (numericKind(e.kind) ? inp('scheme.export.' + n + '.outOf', e.outOf, { cls: 'num', num: true, nul: true }) + ' points' : '') + '</td><td>' + colStatus(n) + '</td></tr>').join('') +
       '</tbody></table></div><div class="row mt">' + btn('Add a column that is not in Canvas yet', 'addExport') +
       '<label class="row mid small" style="gap:8px">Decimal places in the file ' + inp('scheme.exportDecimals', sc.exportDecimals, { cls: 'num', num: true }) + '</label></div>' +
       '<p class="small muted mt">Columns set to "Leave unchanged" are not in the file, so Canvas keeps whatever is there. Read-only totals from Canvas are never written.</p></div>';
@@ -2372,18 +2596,25 @@ ol.how b { color: var(--text); }
     const others = S.res.issues.filter(i => i.level !== 'info' && i.step !== 'export');
     if (others.length) h += '<div class="card"><h3>' + plural(others.length, 'open question') + ' on earlier steps</h3>' + others.sort((a, b) => rank[a.level] - rank[b.level]).map(i => issueHtml(i, 'export')).join('') + '</div>';
 
-    const mapped = sc.export.filter(e => e.kind && e.kind !== 'none');
-    const ex = mapped.length ? GB.buildCanvasCSV(stateForEngine(), S.res) : null;
-    h += '<div class="card"><h3>The file</h3>';
-    if (ex) {
-      h += '<p>' + (S.res.ready ? '<b>' + plural(ex.count, 'student') + '</b> will be updated in ' + plural(mapped.length, 'column') + '.' : 'Answer the open questions above to unlock the download.') +
-        (ex.skipped.length && S.res.ready ? ' ' + plural(ex.skipped.length, 'student') + ' skipped because a value is unknown.' : '') + '</p>' +
-        '<div class="scroll mt"><table><tbody>' + ex.rows.slice(0, 8).map((r, i) => '<tr>' + r.map(c => (i === 0 ? '<th>' : '<td>') + esc(c) + (i === 0 ? '</th>' : '</td>')).join('') + '</tr>').join('') + '</tbody></table></div>' +
+    const mappedIdx = sc.export.map((e, n) => (e.kind && e.kind !== 'none' ? n : -1)).filter(n => n >= 0);
+    const readyIdx = S.res.readyColumns || [];
+    const ex = readyIdx.length ? GB.buildCanvasCSV(stateForEngine(), S.res, readyIdx) : null;
+    const partial = readyIdx.length > 0 && readyIdx.length < mappedIdx.length;
+    h += '<div class="card"><h3>The Canvas file</h3>';
+    if (!mappedIdx.length) h += '<p class="muted">Map at least one column to see the file.</p>';
+    else if (!ex) h += '<p>No column is ready yet. Hover over a Waiting label above to see what that column needs.</p>';
+    else {
+      h += '<p><b>' + plural(ex.count, 'student') + '</b> will be updated in ' + (partial ? '<b>' + readyIdx.length + ' of ' + mappedIdx.length + '</b> columns.' : plural(readyIdx.length, 'column') + '.') + '</p>';
+      if (partial) h += '<div class="issue info mt"><div class="ico">' + SYM.info() + '</div><div><div class="kind">Partial file</div><div class="title">' + plural(mappedIdx.length - readyIdx.length, 'column') +
+        ' left out for now</div><div class="detail">Canvas keeps whatever it already has in a column that is not in the file, so you can upload the ready columns now and the rest later. Left out: ' +
+        esc(mappedIdx.filter(n => readyIdx.indexOf(n) < 0).map(n => (S.roster.assignments.find(a => a.c === sc.export[n].c) || { name: sc.export[n].name }).name + ' (' + ((S.res.columns[n] && S.res.columns[n].waiting[0]) || 'waiting') + ')').join('; ')) + '</div></div></div>';
+      h += '<div class="scroll mt"><table><tbody>' + ex.rows.slice(0, 8).map((r, i) => '<tr>' + r.map(c => (i === 0 ? '<th>' : '<td>') + esc(c) + (i === 0 ? '</th>' : '</td>')).join('') + '</tr>').join('') + '</tbody></table></div>' +
         (ex.rows.length > 8 ? '<p class="small muted">First rows shown. ' + (ex.rows.length - 8) + ' more in the file.</p>' : '');
-    } else h += '<p class="muted">Map at least one column to see the file.</p>';
-    h += '<div class="row mt"><button class="btn primary big" data-act="dlCanvas"' + (S.res.ready && ex ? '' : ' disabled') + '>Download the Canvas file</button>' +
-      '<button class="btn big" data-act="dlResults"' + (S.res.students.length ? '' : ' disabled') + '>Download the full results</button></div>' +
-      '<p class="small muted mt">The full results file lists every number this page worked out, one row per student, for your records.</p></div>';
+    }
+    h += '<div class="row mt"><button class="btn primary big" data-act="dlCanvas"' + (ex ? '' : ' disabled') + '>' + (partial ? 'Download a partial Canvas file' : 'Download the Canvas file') + '</button></div></div>';
+    h += '<div class="card"><h3>Your own copy of the results</h3><p class="muted">Every number this page worked out, one row per student, plus a summary of the setup. It works with partial results too. This is for your records: Canvas cannot import it.</p><div class="row mt">' +
+      '<button class="btn big" data-act="dlExcel"' + (S.res.students.length ? '' : ' disabled') + '>Download as Excel (.xlsx)</button>' +
+      '<button class="btn big" data-act="dlResults"' + (S.res.students.length ? '' : ' disabled') + '>Download as CSV</button></div></div>';
     h += '<div class="card"><h3>Importing into Canvas</h3><ol class="how"><li>In Canvas, open <b>Grades</b>, then <b>Import</b>, and choose the downloaded file.</li>' +
       '<li>Canvas shows every change before saving. Grades that would go <b>down</b> are marked in red. Read that screen.</li>' +
       '<li>A column Canvas does not recognise is offered as a new assignment. Canvas asks how many points it is worth.</li>' +
@@ -2446,8 +2677,8 @@ ol.how b { color: var(--text); }
     o[parts[parts.length - 1]] = value;
   }
 
-  function download(name, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  function download(name, data, type) {
+    const url = URL.createObjectURL(new Blob([data], { type: type || 'text/csv;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
@@ -2474,13 +2705,14 @@ ol.how b { color: var(--text); }
     dismissRestored: () => { S.restoredAt = null; render(); },
     matchAll: d => { S.ui.matchAll = S.ui.matchAll === d.slot ? null : d.slot; render(); },
     eraseDamaged: () => { eraseSaved(); $('#dlg').close(); },
-    saveInfo: () => dialog('Your work is saved as you go',
-      '<p>' + (S.save.on ? 'The files you open and every answer you give are saved in this browser, on this computer. Close the page and open it again later, and you carry on where you stopped.' : 'Autosave is off. If you close the page, the files you opened and your answers are gone.') + '</p>' +
-      '<p class="mt muted">Saved work never leaves this computer. On a shared computer, turn autosave off or use Start over when you finish, so the next person cannot open it.</p>' +
-      (S.save.error && S.save.on ? '<p class="mt"><b>This browser refused to save.</b> It may be in private mode or out of space. Keep the page open until you have downloaded your files.</p>' : '') +
-      '<div class="row mt">' + (S.save.on ? btn('Turn autosave off and erase saved work', 'autosaveOff', {}, 'danger') : btn('Turn autosave on', 'autosaveOn', {}, 'primary')) + '</div>'),
-    autosaveOff: () => { S.save.on = false; try { localStorage.setItem(AUTOSAVE_PREF, 'off'); } catch (e) { /* ignore */ } eraseSaved(); $('#dlg').close(); showSaveStatus(); },
-    autosaveOn: () => { S.save.on = true; try { localStorage.removeItem(AUTOSAVE_PREF); } catch (e) { /* ignore */ } $('#dlg').close(); saveSoon(); },
+    saveInfo: () => dialog('Autosave',
+      '<p>' + (S.save.on ? '<b>Autosave is on.</b> The files you open and every answer you give, <b>student names and grades included</b>, are kept in this browser on this computer. Close the page, open it again later, and you carry on where you stopped.'
+        : '<b>Autosave is off.</b> Nothing about students is kept in this browser. If you close the page, the files you opened and your answers are gone unless you used Save work.') + '</p>' +
+      '<p class="mt muted">Autosaved work never leaves this computer. On a shared computer, keep autosave off, or use Start over when you finish so the next person cannot open it.</p>' +
+      (S.save.error && S.save.on ? '<p class="mt"><b>This browser refused to save.</b> It may be in private mode or out of space. Use Save work to keep a copy.</p>' : '') +
+      '<div class="row mt">' + (S.save.on ? btn('Turn autosave off and erase what is stored', 'autosaveOff', {}, 'danger') : btn('Turn autosave on', 'autosaveOn', {}, 'primary')) + '</div>'),
+    autosaveOff: () => { S.save.on = false; S.save.asked = true; try { localStorage.setItem(AUTOSAVE_PREF, 'off'); } catch (e) { /* ignore */ } eraseSaved(); $('#dlg').close(); showSaveStatus(); },
+    autosaveOn: () => { S.save.on = true; S.save.asked = true; try { localStorage.setItem(AUTOSAVE_PREF, 'on'); } catch (e) { /* ignore */ } $('#dlg').close(); if (hasWork()) saveSoon(); else restoreSaved(); showSaveStatus(); },
     sample: () => loadSample(),
     useTemplate: () => { S.scheme = GB.templateScheme(); S.welcome = false; refresh(); },
     useBlank: () => { S.scheme = GB.blankScheme(); S.welcome = false; refresh(); },
@@ -2540,8 +2772,26 @@ ol.how b { color: var(--text); }
     detail: d => showDetail(Number(d.i)),
     addExport: () => { S.scheme.export.push({ name: '', isNew: true, c: null, kind: 'percent', comp: null, outOf: 100, canvasPoints: null }); refresh(); },
     rmExport: d => { S.scheme.export.splice(Number(d.n), 1); refresh(); },
-    dlCanvas: () => { if (!S.res.ready) return; download('canvas_upload_' + today() + '.csv', GB.buildCanvasCSV(stateForEngine(), S.res).csv); },
-    dlResults: () => download('grade_results_' + today() + '.csv', GB.buildResultsCSV(stateForEngine(), S.res))
+    dlCanvas: () => {
+      const cols = S.res.readyColumns || [];
+      if (!cols.length) return;
+      const all = cols.length === S.scheme.export.filter(e => e.kind && e.kind !== 'none').length;
+      download('canvas_upload_' + (all ? '' : 'partial_') + today() + '.csv', GB.buildCanvasCSV(stateForEngine(), S.res, cols).csv);
+    },
+    dlResults: () => download('grade_results_' + today() + '.csv', GB.buildResultsCSV(stateForEngine(), S.res)),
+    dlExcel: () => download('grade_results_' + today() + '.xlsx', GB.buildXlsx(GB.buildResultsWorkbook(stateForEngine(), S.res, new Date().toLocaleString())),
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+    saveWork: () => {
+      if (!hasWork()) return dialog('Nothing to save yet', '<p>Open your Canvas export or a score file first.</p>');
+      dialog('Save your work to a file', '<p>This file holds <b>everything</b>: the files you opened, your answers and your setup. That includes <b>student names, IDs and grades</b>.</p>' +
+        '<p class="mt muted">Use it to carry on at another computer or to keep a backup. Keep it somewhere only you can open, and delete it when grades are done. To share only your weights and cutoffs, use Save setup instead.</p>' +
+        '<div class="row mt">' + btn('Save the file', 'saveWorkGo', {}, 'primary') + btn('Cancel', 'closeDlg') + '</div>');
+    },
+    saveWorkGo: () => { $('#dlg').close(); download('grade_transfer_work_' + today() + '.json', JSON.stringify(Object.assign({ app: 'grade-transfer-work' }, snapshot())), 'application/json'); },
+    setupInfo: () => dialog('Setup file or work file?',
+      '<h4 style="margin-top:0">Setup file</h4><p>Your grading rules only: weights, formulas, letter cutoffs, bonus rule and which columns go where. <b>No student names or grades.</b> Safe to share, and the thing to reuse next term.</p>' +
+      '<h4>Work file</h4><p>Everything on this page right now: the files you opened, your answers, and the setup. <b>It contains student names, IDs and grades</b>, so treat it like the gradebook itself.</p>' +
+      '<h4>Autosave</h4><p>' + (S.save.on ? 'On. Your work, student data included, is kept in this browser on this computer so closing the tab loses nothing.' : 'Off. Nothing about students is kept in this browser. Use Save work if you want to stop and continue later.') + '</p>')
   };
 
   function applyKind(e, value) {
@@ -2596,11 +2846,23 @@ ol.how b { color: var(--text); }
 
   document.addEventListener('change', e => {
     const el = e.target;
+    if (el.id === 'workFile') {
+      const file = el.files[0];
+      el.value = '';
+      if (file) file.text().then(t => {
+        const data = JSON.parse(t);
+        if (!data || data.app !== 'grade-transfer-work') throw new Error('This is not a work file. If it is a setup file, open it with Load setup.');
+        if (!applySession(data)) throw new Error('The file has no class list or score files in it.');
+        S.restoredAt = null;
+        refresh();
+      }).catch(err => { refresh(); dialog('That work file could not be opened', '<p>' + esc(err.message) + '</p>'); });
+      return;
+    }
     if (el.id === 'setupFile') {
       const file = el.files[0];
       el.value = '';
       if (file) file.text().then(t => { S.scheme = normalizeScheme(JSON.parse(t)); S.welcome = false; if (S.roster) relinkExport(); Object.keys(S.files).forEach(id => { if (!slotOf(id)) delete S.files[id]; else { autoKey(id); autoValue(id); } }); refresh(); })
-        .catch(err => dialog('That setup file could not be opened', '<p>' + esc(err.message) + '</p>'));
+        .catch(err => dialog('That setup file could not be opened', '<p>' + esc(/work file/.test(err.message) ? err.message : err.message + ' If it is a work file, open it with Open work.') + '</p>'));
       return;
     }
     if (el.dataset.file) { const file = el.files[0], target = el.dataset.file; el.value = ''; if (file) takeFile(target, file); return; }
@@ -2653,17 +2915,25 @@ ol.how b { color: var(--text); }
 
   applyTheme();
   restore();
-  try { S.save.on = localStorage.getItem(AUTOSAVE_PREF) !== 'off'; } catch (e) { /* storage unavailable */ }
+  try { const pref = localStorage.getItem(AUTOSAVE_PREF); S.save.on = pref === 'on'; S.save.asked = pref === 'on' || pref === 'off'; } catch (e) { /* storage unavailable */ }
   refresh();
-  if (S.save.on) storeRead().then(s => {
-    if (!s || hasWork()) return;
-    try { if (applySession(s)) refresh(); }
-    catch (e) {
-      S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.restoredAt = null; S.scheme = GB.blankScheme(); S.step = 'roster';
-      refresh();
-      dialog('Your saved work could not be reopened', '<p>The copy saved in this browser is damaged. It has not been deleted.</p><div class="row mt">' + btn('Erase it and start fresh', 'eraseDamaged', {}, 'danger') + '</div>');
-    }
-  });
+  function restoreSaved() {
+    return storeRead().then(s => {
+      if (!s || hasWork()) return;
+      try { if (applySession(s)) refresh(); }
+      catch (e) {
+        S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.restoredAt = null; S.scheme = GB.blankScheme(); S.step = 'roster';
+        refresh();
+        dialog('Your saved work could not be reopened', '<p>The copy saved in this browser is damaged. It has not been deleted.</p><div class="row mt">' + btn('Erase it and start fresh', 'eraseDamaged', {}, 'danger') + '</div>');
+      }
+    });
+  }
+  if (S.save.on) restoreSaved();
+  // The first time the page is opened, ask before keeping any student data in the browser.
+  if (!S.save.asked) dialog('Keep your work in this browser?',
+    '<p>This page can autosave as you go: the files you open and your answers, <b>including student names and grades</b>, are then kept in this browser on this computer, so closing the tab does not lose your work.</p>' +
+    '<p class="mt muted">Nothing is ever sent anywhere either way. Choose No on a shared computer. You can change this later from the autosave status at the bottom left.</p>' +
+    '<div class="row mt">' + btn('Yes, autosave on this computer', 'autosaveOn', {}, 'primary') + btn('No, do not keep student data', 'autosaveOff') + '</div>');
   window.GradeTransfer = { state: S, loadSample };   // for testing in the console
 })();
 

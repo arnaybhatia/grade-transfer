@@ -365,6 +365,87 @@ test('export: a student with an unknown value is never written', () => {
   assert.deepStrictEqual(ex.skipped, [9]); assert.strictEqual(ex.count, 71);
 });
 
+/* ---------- partial results: what can be worked out is worked out ---------- */
+test('partial: without the final exam file, the other parts and their columns are still ready', () => {
+  const { st } = sampleState();
+  let res = GB.compute(st);
+  res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
+  res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
+  st.scheme.slots[0].missingPolicy = 'zero'; st.excluded[72] = true; st.scheme.bonus.rule.bumpLowest = true;
+  delete st.files.final;                                            // the final has not happened yet
+  res = GB.compute(st);
+  assert.ok(!res.ready && !res.gradeOk);
+  assert.ok(res.issues.some(i => i.key === 'nofile:final' && i.level === 'block'));
+  const s = res.students[1];
+  assert.ok(s.comps.HW.value > 0 && s.comps.MT1.value > 0 && s.comps.MT2.value > 0, 'available parts are computed');
+  assert.strictEqual(s.comps.FINAL, undefined); assert.strictEqual(s.comps.BEST, undefined, 'a formula that needs the final waits too');
+  assert.strictEqual(s.percent, null); assert.strictEqual(s.letter, '', 'no letter from an incomplete grade');
+  close(s.soFar.weight, 55); close(s.soFar.percent, (30 * s.comps.HW.value + 25 * s.comps.MT2.value) / 55 * 100);
+  // export columns: HW ready, the others wait and say why
+  assert.deepStrictEqual(res.columns.map(c => c.ready), [true, false, false, false]);
+  assert.deepStrictEqual(res.readyColumns, [0]);
+  assert.ok(res.columns[1].waiting.some(w => /final exam/i.test(w)), JSON.stringify(res.columns[1].waiting));
+  const up = GB.buildCanvasCSV(st, res, res.readyColumns);
+  const rows = GB.parseDelimited(up.csv).rows;
+  assert.deepStrictEqual(rows[0], ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', 'Homework (30%) (1001)']);
+  assert.strictEqual(up.count, 72); assert.deepStrictEqual(up.skipped, []);
+  rows.slice(3).forEach((r, i) => close(Number(r[5]), Number(GB.fmt(res.students[i].comps.HW.value * 30, 2))));
+  // adding the final back completes everything, and the partial numbers did not change
+  const hwBefore = s.comps.HW.value;
+  const full = readySample().res;
+  close(full.students[1].comps.HW.value, hwBefore);
+  assert.deepStrictEqual(full.columns.map(c => c.ready), [true, true, true, true]);
+  close(full.students[1].soFar.percent, full.students[1].percent);
+});
+
+test('partial: a column waits when something open touches it, and only then', () => {
+  const { st } = sampleState();                                    // nothing answered yet
+  const res = GB.compute(st);
+  assert.deepStrictEqual(res.columns.map(c => c.ready), [false, false, false, false]);
+  assert.ok(res.columns[0].waiting.some(w => /match nobody/.test(w)), 'homework waits for the unmatched Gradescope rows');
+  // an unanswered question about the bonus does not hold up a column that never uses bonus
+  const r2 = readySample(); r2.st.scheme.bonus.rule.bumpLowest = null;
+  const res2 = GB.compute(r2.st);
+  assert.ok(res2.issues.some(i => i.key === 'bump-lowest'));
+  assert.deepStrictEqual(res2.columns.map(c => c.ready), [true, true, true, false], 'only the letter with bonus waits');
+  // a broken information-only part does not block the course grade
+  const r3 = readySample(); r3.st.scheme.components.find(c => c.id === 'MT1').weight = 0;
+  r3.st.scheme.components.push({ id: 'EXTRA', name: 'Extra', type: 'columns', slot: 'gs', cols: [{ h: 'no such column', max: 10 }], weight: 0, drop: 0, denom: null });
+  const res3 = GB.compute(r3.st);
+  assert.ok(res3.gradeOk && res3.students[1].percent != null && !res3.ready);
+});
+
+test('excel: the workbook is a valid zip with the three sheets and plain-text cells', () => {
+  const { st, res } = readySample();
+  st.roster.students[0].name = '=HYPERLINK("http://x","click") & <b>';
+  const res2 = GB.compute(st);
+  const u8 = GB.buildXlsx(GB.buildResultsWorkbook(st, res2, 'today'));
+  assert.ok(u8 instanceof Uint8Array && u8[0] === 0x50 && u8[1] === 0x4b);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), td = new TextDecoder();
+  const eocd = u8.length - 22;
+  assert.strictEqual(dv.getUint32(eocd, true), 0x06054b50);
+  const count = dv.getUint16(eocd + 10, true); let off = dv.getUint32(eocd + 16, true);
+  const files = {};
+  for (let n = 0; n < count; n++) {
+    assert.strictEqual(dv.getUint32(off, true), 0x02014b50);
+    const size = dv.getUint32(off + 20, true), nlen = dv.getUint16(off + 28, true), lho = dv.getUint32(off + 42, true), crc = dv.getUint32(off + 16, true);
+    const name = td.decode(u8.subarray(off + 46, off + 46 + nlen));
+    const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    const data = u8.subarray(start, start + size);
+    assert.strictEqual(GB.crc32(data), crc, 'checksum of ' + name);
+    files[name] = td.decode(data); off += 46 + nlen;
+  }
+  ['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml', 'xl/worksheets/sheet3.xml'].forEach(n => assert.ok(files[n], n));
+  assert.ok(/<sheet name="Grades"[^>]*\/><sheet name="Canvas upload"[^>]*\/><sheet name="Summary"/.test(files['xl/workbook.xml']));
+  const g = files['xl/worksheets/sheet1.xml'];
+  assert.ok(g.indexOf('=HYPERLINK(&quot;http://x&quot;,&quot;click&quot;) &amp; &lt;b&gt;') > 0, 'hostile name is escaped text');
+  assert.ok(!/<f>/.test(g), 'no formulas are written');
+  assert.strictEqual((g.match(/<row /g) || []).length, 1 + 73);
+  assert.ok(/<c r="[A-Z]+2"><v>[\d.]+<\/v><\/c>/.test(g), 'percentages are real numbers');
+  assert.ok(/<c r="C2"[^>]*t="inlineStr"/.test(g), 'IDs stay text so leading zeros survive');
+  assert.strictEqual(GB.crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+});
+
 /* ---------- hostile or broken data: nothing in a file is ever executed ---------- */
 function tiny(comps, sheet, canvas) {
   const sc = GB.blankScheme();

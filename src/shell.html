@@ -27,10 +27,20 @@
     </div>
     <nav class="stepper" id="nav" aria-label="Steps"></nav>
     <div class="side-foot">
-      <button class="save" id="saveStatus" data-act="saveInfo" title="Your work is saved in this browser as you go"><span class="save-dot"></span><span id="saveText">Autosave on</span></button>
-      <div class="side-row">
-        <button class="btn sm" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student data.">Save setup</button>
-        <label class="btn sm" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
+      <button class="save" id="saveStatus" data-act="saveInfo" title="Whether your work, student data included, is kept in this browser"><span class="save-dot"></span><span id="saveText">Autosave on</span></button>
+      <div class="side-group">
+        <div class="side-label"><b>Setup</b> your grading rules. No student data. <button class="linkish" data-act="setupInfo">What is the difference?</button></div>
+        <div class="side-row">
+          <button class="btn sm" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student names or grades.">Save setup</button>
+          <label class="btn sm" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
+        </div>
+      </div>
+      <div class="side-group">
+        <div class="side-label"><b>Work</b> everything, including student grades.</div>
+        <div class="side-row">
+          <button class="btn sm" data-act="saveWork" title="Download everything on this page, student names and grades included, to carry on later or on another computer">Save work</button>
+          <label class="btn sm" title="Open a work file you saved earlier">Open work<input type="file" accept=".json,application/json" id="workFile" hidden></label>
+        </div>
       </div>
       <div class="side-row">
         <button class="btn sm" data-act="theme" id="themeBtn" title="Switch between light, dark and your system setting">Theme</button>

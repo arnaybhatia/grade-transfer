@@ -13,7 +13,7 @@ Student grades are protected records, so the page is built to keep them on your 
 - It is one file, `index.html`. It works with no internet connection.
 - It has no server, no account, no analytics and no external scripts.
 - A Content Security Policy in the page blocks every network request, so the page cannot send data anywhere even by mistake.
-- Work in progress is saved in the browser's own storage on your computer and nowhere else (see below). You can turn that off.
+- The first time it opens, it asks whether to keep work in progress in the browser. Say no and nothing about students is stored at all (see below).
 
 All data in this repository, including the built-in sample class and the screenshot, is made up.
 
@@ -37,7 +37,7 @@ All data in this repository, including the built-in sample class and the screens
 
 ## It asks instead of guessing
 
-The download stays locked until every open question is answered. The page stops and asks when:
+A Canvas column is only downloadable once every open question that touches it is answered. The page stops and asks when:
 
 - rows in a score file match nobody in Canvas (usually students who dropped): match each one by hand or mark it as not in the class
 - a Canvas student has no row in a score file: count as zero, or leave the student out of the upload
@@ -51,7 +51,16 @@ The download stays locked until every open question is answered. The page stops 
 - letter cutoffs are out of order, duplicated, or leave some grades without a letter
 - a Canvas column is about to receive letters, or is scaled to a different number of points than Canvas lists
 
-A student whose grade cannot be fully computed is never written to the Canvas file.
+A value that cannot be fully worked out is never written to the Canvas file.
+
+## Partial results
+
+You do not need everything before you can use it. If the final exam has not happened, or a bonus sheet is not ready:
+
+- Every part that can be worked out is worked out. Parts that depend on something missing wait, and say what they are waiting for.
+- On **Send to Canvas**, each column is marked **Ready** or **Waiting**. You can download a partial Canvas file with only the ready columns. Canvas leaves the other columns as they are, so you can upload homework now and the final later.
+- **Review** shows the grade so far: the available parts re-scaled to 100, with how much of the grade that covers. No letter is given until the grade is complete.
+- An open question only holds up the columns it affects. An unanswered bonus question does not block the homework column.
 
 ## Bad or tampered data
 
@@ -84,18 +93,20 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 - **Bonus rule:** raise the letter by N steps past a cutoff (`more than` or `at least`), or add points to the percentage with an optional cap.
 - **Letters:** any scale, exact or rounded percentages. A grade exactly on a cutoff gets that letter, and floating-point noise cannot push a grade below a cutoff it actually reached.
 
-## Your work is saved as you go
+## Saving: three different things
 
-Grading rarely happens in one sitting, so nothing is lost if the tab closes:
+| | What it holds | Student data? | Use it for |
+|---|---|---|---|
+| **Autosave** | The files you opened and every answer, kept in this browser | Yes, but only if you turn it on | Closing the tab and carrying on later on the same computer |
+| **Save work / Open work** | The same, as a file you download | Yes | Moving to another computer, or a backup |
+| **Save setup / Load setup** | Weights, formulas, cutoffs, bonus rule, column choices | **No** | Reusing your grading rules next term, or sharing them |
 
-- The files you opened and every answer you gave are saved automatically in the browser's storage on your computer. The toolbar shows when it last saved.
-- Reopen the page in the same browser and it picks up where you stopped, on the same step.
+- **Autosave is your choice.** The first time the page opens it asks. If you say no, nothing about students is kept in the browser. You can change it from the autosave status at the bottom left, and turning it off erases what was stored.
+- With autosave on, reopening the page in the same browser picks up where you stopped, on the same step.
 - Closing or reloading the tab with work open brings up the browser's "Leave site?" prompt first.
-- Saved work never leaves the computer. On a shared computer, click the save status in the toolbar to turn autosave off and erase what is stored, or use **Start over** when you finish.
-
-## Saving your setup
-
-**Save setup** downloads a small JSON file with your weights, cutoffs, formulas and column choices. Open it next term with **Load setup**: the page re-links everything it can and asks about anything that changed (a renamed assignment, a new Canvas column ID). The file contains no student data.
+- A work file contains student names, IDs and grades. Keep it where only you can open it and delete it when grades are done.
+- A setup file never contains student data. Opened next term, the page re-links everything it can and asks about anything that changed (a renamed assignment, a new Canvas column ID).
+- Nothing here is ever sent anywhere. On a shared computer, leave autosave off or use **Start over** when you finish.
 
 ## The Canvas file
 
@@ -103,7 +114,15 @@ The download keeps the `Student`, `ID`, `SIS User ID`, `SIS Login ID` and `Secti
 
 When importing (Grades, Import), Canvas shows every change before saving and marks grades that would go down in red. Read that screen. Letters import only into a column whose "Display Grade as" is Letter Grade and only if they are in that column's grading scheme. A column name Canvas does not recognise is offered as a new assignment.
 
-A second download, the full results, lists every computed number per student for your own records.
+## Excel and CSV copies of the results
+
+For your own records you can download everything the page worked out, as an Excel workbook (`.xlsx`) or a CSV:
+
+- **Grades** sheet: one row per student with every part, the course grade, letters, bonus and notes. Scores are real numbers, IDs stay text so leading zeros survive.
+- **Canvas upload** sheet: the same data that goes to Canvas.
+- **Summary** sheet: class statistics, each part's weight and average, the letter counts, the bonus rule, and any questions that were still open.
+
+The workbook holds values, not formulas, and it works with partial results. Canvas cannot import it; it is for you.
 
 ## Anonymizing a file
 
@@ -124,7 +143,7 @@ python build.py          # rebuild index.html
 node test/test_engine.js # run the engine tests
 ```
 
-- `src/engine.js`: all parsing, matching and grading logic. Pure functions with no browser dependencies.
+- `src/engine.js`: all parsing, matching and grading logic, plus the Excel writer. Pure functions with no browser dependencies.
 - `src/app.js`: the interface.
 - `src/style.css`, `src/shell.html`: styles and the page skeleton.
 

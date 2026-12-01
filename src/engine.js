@@ -621,17 +621,18 @@
     /* ---- validate components ---- */
     const idSeen = dict();
     const compInfo = dict();
-    let compsOk = true;
+    let compsOk = true;      // kept for the validations below; the gates are idsOk / weightsOk / gradeOk
+    let idsOk = true, weightsOk = true;
     if (!comps.length) { add('block', 'formula', 'nocomps', 'Describe how the course grade is built', 'Add at least one graded part, such as Homework or Final exam.'); compsOk = false; }
     comps.forEach((c, n) => {
       const where = { comp: n };
       const label = c.name || c.id || 'Part ' + (n + 1);
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.id || '')) { add('block', 'formula', 'badid:' + n, '"' + label + '" needs a short name', 'Letters, digits and underscores only, starting with a letter, for example HW or FINAL.', where); compsOk = false; }
-      else if (FUNCS[c.id.toLowerCase()] === 1 || /^(__proto__|constructor|prototype)$/.test(c.id)) { add('block', 'formula', 'badid:' + n, 'The short name "' + c.id + '" is reserved', 'max, min, avg and sum are formula words. Pick another short name.', where); compsOk = false; }
-      else if (idSeen[c.id]) { add('block', 'formula', 'dupid:' + n, 'Two parts share the short name "' + c.id + '"', 'Each part needs its own short name.', where); compsOk = false; }
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.id || '')) { add('block', 'formula', 'badid:' + n, '"' + label + '" needs a short name', 'Letters, digits and underscores only, starting with a letter, for example HW or FINAL.', where); compsOk = false; idsOk = false; }
+      else if (FUNCS[c.id.toLowerCase()] === 1 || /^(__proto__|constructor|prototype)$/.test(c.id)) { add('block', 'formula', 'badid:' + n, 'The short name "' + c.id + '" is reserved', 'max, min, avg and sum are formula words. Pick another short name.', where); compsOk = false; idsOk = false; }
+      else if (idSeen[c.id]) { add('block', 'formula', 'dupid:' + n, 'Two parts share the short name "' + c.id + '"', 'Each part needs its own short name.', where); compsOk = false; idsOk = false; }
       idSeen[c.id] = true;
       const w = Number(c.weight);
-      if (c.weight === '' || c.weight == null || !isFinite(w) || w < 0) { add('block', 'formula', 'weight:' + n, 'Enter a weight for "' + label + '"', 'Use 0 if it is shown for information only.', where); compsOk = false; }
+      if (c.weight === '' || c.weight == null || !isFinite(w) || w < 0) { add('block', 'formula', 'weight:' + n, 'Enter a weight for "' + label + '"', 'Use 0 if it is shown for information only.', where); compsOk = false; weightsOk = false; }
       const info = compInfo[c.id] = { deps: [], ast: null, cols: [], denom: null, ok: true };
       if (c.type === 'formula') {
         try { info.ast = GB.parseFormula(c.formula); info.deps = GB.formulaVars(info.ast); }
@@ -674,37 +675,44 @@
     });
 
     /* ---- order formulas so each is computed after what it needs ---- */
+    // A part that cannot be worked out (missing file, missing column, broken formula) is skipped on its own;
+    // every other part is still computed, so partial results stay available.
     const order = [];
-    if (compsOk) {
+    if (idsOk) {
       const state = dict();
-      const visit = (id, trail) => {
-        if (state[id] === 2) return true;
+      const visit = (id, trail) => {          // true when this part can be computed
+        const info = compInfo[id];
+        if (state[id] === 2) return info.ok;
         if (state[id] === 1) {
-          add('block', 'formula', 'cycle', 'Formulas refer to each other in a circle', trail.concat(id).join(' -> ') + '.');
+          if (!issues.some(x => x.key === 'cycle')) add('block', 'formula', 'cycle', 'Formulas refer to each other in a circle', trail.concat(id).join(' -> ') + '.');
+          info.ok = false;
           return false;
         }
         state[id] = 1;
-        for (const d of compInfo[id].deps) {
+        for (const d of info.deps) {
           if (!compInfo[d]) {
             const n = comps.findIndex(c => c.id === id);
-            add('block', 'formula', 'unknownvar:' + n, 'The formula for "' + (comps[n].name || id) + '" mentions "' + d + '"', 'No part has that short name. Short names available: ' + comps.map(c => c.id).join(', ') + '.', { comp: n });
-            return false;
-          }
-          if (!visit(d, trail.concat(id))) return false;
+            if (!issues.some(x => x.key === 'unknownvar:' + n)) add('block', 'formula', 'unknownvar:' + n, 'The formula for "' + (comps[n].name || id) + '" mentions "' + d + '"', 'No part has that short name. Short names available: ' + comps.map(c => c.id).join(', ') + '.', { comp: n });
+            info.ok = false;
+          } else if (!visit(d, trail.concat(id))) info.ok = false;
         }
-        state[id] = 2; order.push(id);
-        return true;
+        state[id] = 2;
+        if (info.ok) order.push(id);
+        return info.ok;
       };
-      for (const c of comps) if (!visit(c.id, [])) { compsOk = false; break; }
+      comps.forEach(c => visit(c.id, []));
     }
     out.order = order;
 
     const wsum = comps.reduce((a, c) => a + (Number(c.weight) || 0), 0);
-    if (compsOk && comps.length) {
-      if (wsum <= 0) { add('block', 'formula', 'noweights', 'Every part has a weight of 0', 'At least one part must count toward the grade.'); compsOk = false; }
+    let gradeOk = idsOk && weightsOk && comps.length > 0;      // can the whole course grade be worked out?
+    if (gradeOk) {
+      if (wsum <= 0) { add('block', 'formula', 'noweights', 'Every part has a weight of 0', 'At least one part must count toward the grade.'); gradeOk = false; }
       else if (Math.abs(wsum - 100) > 1e-6) add('warn', 'formula', 'wsum:' + GB.fmt(wsum, 4), 'The weights add up to ' + GB.fmt(wsum, 4) + '%, not 100%',
         'Grades are computed exactly as entered, so the best possible grade is ' + GB.fmt(wsum, 4) + '%. Confirm if that is intended.');
     }
+    if (gradeOk) gradeOk = comps.every(c => !(Number(c.weight) > 0) || compInfo[c.id].ok);
+    out.gradeOk = gradeOk;
 
     /* ---- validate the letter scale ---- */
     const scale = sc.scale;
@@ -767,13 +775,13 @@
     roster.students.forEach(s => {
       const res = { i: s.i, name: s.name, section: s.section, ids: s.ids, isTest: s.isTest, excluded: !!st.excluded[s.i],
         comps: dict(), percent: null, letterIdx: null, letter: '', bonus: { total: null, items: dict() }, bonusPct: 0,
-        finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, qualifies: false, near: null, notes: [] };
+        finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, qualifies: false, near: null, notes: [], soFar: null };
       out.students.push(res);
       if (res.excluded) return;
 
       /* graded parts */
       const env = dict();
-      if (compsOk) {
+      {
         for (const id of order) {
           const c = comps.find(x => x.id === id), info = compInfo[id];
           const r = res.comps[id] = { value: null, points: null, denom: null, detail: [], dropped: [], note: '' };
@@ -813,15 +821,17 @@
           }
           env[id] = r.value;
         }
-        let pct = 0, known = true;
+        let pct = 0, known = gradeOk, sw = 0, sp = 0;
         for (const c of comps) {
           const w = Number(c.weight) || 0;
-          if (!w) continue;
+          if (!(w > 0)) continue;
           const v = res.comps[c.id] ? res.comps[c.id].value : null;
-          if (v == null) { known = false; break; }
-          pct += w * v;
+          if (v == null) { known = false; continue; }
+          pct += w * v; sw += w; sp += w * v;
         }
         if (known) res.percent = pct;
+        // What the grade looks like from the parts that exist so far, re-scaled to 100.
+        if (idsOk && weightsOk && sw > 0) res.soFar = { percent: sp / sw * 100, weight: sw };
       }
 
       /* bonus */
@@ -947,6 +957,30 @@
         'Canvas only accepts letters in a column whose "Display Grade as" is Letter Grade, and only letters from that column\'s grading scheme. Confirm that this column is set up that way.', { exp: n });
     });
 
+    /* ---- which upload columns are ready on their own ---- */
+    const closure = id => { const seen = []; const walk = x => { if (seen.indexOf(x) >= 0 || !compInfo[x]) return; seen.push(x); compInfo[x].deps.forEach(walk); }; walk(id); return seen; };
+    const weightedIds = comps.filter(c => Number(c.weight) > 0).map(c => c.id);
+    out.columns = sc.export.map((e, n) => {
+      if (!e.kind || e.kind === 'none') return null;
+      const letters = e.kind === 'letter' || e.kind === 'finalLetter';
+      const usesBonus = e.kind === 'finalLetter' || e.kind === 'finalPercent' || e.kind === 'bonus';
+      const whole = e.kind !== 'component' && e.kind !== 'bonus';
+      const ids = [];
+      if (idsOk) (e.kind === 'component' ? [e.comp] : whole ? weightedIds : []).forEach(id => closure(id).forEach(x => { if (ids.indexOf(x) < 0) ids.push(x); }));
+      const idxs = ids.map(id => comps.findIndex(c => c.id === id));
+      const slots = dict();
+      ids.forEach(id => { const c = comps.find(x => x.id === id); if (c && c.type === 'columns' && c.slot) slots[c.slot] = true; });
+      if (usesBonus) sc.bonus.items.forEach(b => { if (b.slot) slots[b.slot] = true; });
+      const waiting = issues.filter(i => i.level !== 'info' && (
+        i.step === 'roster' || i.exp === n || (i.comp != null && idxs.indexOf(i.comp) >= 0) || (i.slot && slots[i.slot]) ||
+        (letters && i.step === 'scale') || (usesBonus && i.step === 'bonus') ||
+        (i.step === 'formula' && i.comp == null && (whole || !idsOk)))).map(i => i.title);
+      const missing = active.filter(x => exportValue(e, out.students[x.i], sc) == null).length;
+      if (!waiting.length && missing) waiting.push(missing === active.length ? 'It cannot be worked out yet' : missing + ' student(s) have no value yet');
+      return { ready: waiting.length === 0 && active.length > 0, waiting };
+    });
+    out.readyColumns = out.columns.map((c, n) => (c && c.ready ? n : -1)).filter(n => n >= 0);
+
     /* ---- summary ---- */
     const graded = out.students.filter(r => !r.excluded && !r.isTest);
     const unresolved = out.students.filter(r => !r.excluded && (r.percent == null || r.finalLetterIdx == null));
@@ -958,6 +992,8 @@
     out.stats = {
       percent: GB.stats(graded.map(r => r.percent)), finalPercent: GB.stats(graded.map(r => r.finalPercent)),
       bonus: GB.stats(graded.map(r => r.bonus.total)),
+      soFar: GB.stats(graded.map(r => (r.soFar ? r.soFar.percent : null))),
+      soFarWeight: graded.reduce((a, r) => Math.max(a, r.soFar ? r.soFar.weight : 0), 0), totalWeight: wsum,
       comps: comps.reduce((o, c) => { o[c.id] = GB.stats(graded.map(r => (r.comps[c.id] ? r.comps[c.id].value : null))); return o; }, dict()),
       graded: graded.length, excluded: out.students.filter(r => r.excluded).length,
       bumped: graded.filter(r => r.bumped).length, qualifies: graded.filter(r => r.qualifies).length,
@@ -992,12 +1028,13 @@
   GB.exportValue = exportValue;
 
   /** The file to upload to Canvas: identity columns exactly as Canvas wrote them, plus the mapped columns. */
-  GB.buildCanvasCSV = function (st, res) {
+  GB.buildCanvasCSV = function (st, res, only) {
     const t = st.rosterTable, an = st.roster, sc = st.scheme;
     const idCols = ['student', 'id', 'sisUserId', 'sisLoginId', 'section'].map(k => an.cols[k]).filter(c => c >= 0).sort((a, b) => a - b);
     // Existing Canvas columns keep Canvas's own order; brand-new columns follow, in the order they were added.
-    const ex = sc.export.filter(e => e.kind && e.kind !== 'none')
-      .map((e, n) => ({ e, key: e.isNew || e.c == null ? 1e9 + n : e.c })).sort((a, b) => a.key - b.key).map(x => x.e);
+    // `only` (a list of positions in the setup's column list) limits the file to those columns: used for partial files.
+    const ex = sc.export.map((e, n) => ({ e, n })).filter(x => x.e.kind && x.e.kind !== 'none' && (!only || only.indexOf(x.n) >= 0))
+      .map(x => ({ e: x.e, key: x.e.isNew || x.e.c == null ? 1e9 + x.n : x.e.c })).sort((a, b) => a.key - b.key).map(x => x.e);
     const rows = [idCols.map(c => t.rawHeaders[c]).concat(ex.map(e => e.name))];
     an.metaRows.forEach(mr => {
       const src = t.body[mr];
@@ -1016,7 +1053,7 @@
       rows.push(idCols.map(c => t.body[an.students[r.i].r][c]).concat(vals));
       count++;
     });
-    return { rows, count, skipped, csv: GB.toCSV(rows) };
+    return { rows, count, skipped, columns: ex.length, idColumns: idCols.length, csv: GB.toCSV(rows) };
   };
 
   /** Everything the tool computed, one row per student, for the instructor's records. */
@@ -1026,7 +1063,7 @@
     sc.components.forEach(c => head.push((c.name || c.id) + ' (%)'));
     head.push('Course grade (%)', 'Letter before bonus');
     sc.bonus.items.forEach(b => head.push('Bonus: ' + (b.name || b.id)));
-    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Notes');
+    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Notes');
     const rows = [head];
     res.students.forEach(r => {
       const row = [r.name, r.ids.id, r.ids.sisUserId, r.ids.sisLoginId, r.section, r.excluded ? 'yes' : ''];
@@ -1037,10 +1074,140 @@
       if (r.bumped) notes.push('letter raised by bonus');
       if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
-      row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', r.finalPercent != null ? GB.fmt(r.finalPercent, 4) : '', r.finalLetter, notes.join('; '));
+      row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', r.finalPercent != null ? GB.fmt(r.finalPercent, 4) : '', r.finalLetter,
+        r.percent == null && r.soFar ? GB.fmt(r.soFar.percent, 4) : '', notes.join('; '));
       rows.push(row.map(GB.safeCell));
     });
     return GB.toCSV(rows);
+  };
+
+  /* ================= Excel workbook (.xlsx) writer, no dependencies ================= */
+
+  const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  GB.crc32 = function (u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const utf8 = s => new TextEncoder().encode(s);
+
+  /** A plain zip archive (stored, not compressed) from [{ name, data: Uint8Array }]. */
+  function zipFiles(files) {
+    const parts = [], central = [];
+    let offset = 0;
+    files.forEach(f => {
+      const name = utf8(f.name), crc = GB.crc32(f.data), size = f.data.length;
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(12, 0x21, true);
+      lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true);
+      parts.push(new Uint8Array(lh.buffer), name, f.data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(14, 0x21, true);
+      ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+      central.push(new Uint8Array(ch.buffer), name);
+      offset += 30 + name.length + size;
+    });
+    const csize = central.reduce((a, b) => a + b.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csize, true); end.setUint32(16, offset, true);
+    const all = parts.concat(central, [new Uint8Array(end.buffer)]);
+    const out = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
+    let at = 0;
+    all.forEach(b => { out.set(b, at); at += b.length; });
+    return out;
+  }
+
+  const xmlEsc = v => String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  function sheetXml(sheet) {
+    const widths = [];
+    let body = '';
+    sheet.rows.forEach((row, r) => {
+      body += '<row r="' + (r + 1) + '">';
+      row.forEach((v, c) => {
+        if (v == null || v === '') return;
+        const ref = colLetter(c) + (r + 1), bold = (sheet.bold || []).indexOf(r) >= 0 ? ' s="1"' : '';
+        const len = String(v).length;
+        if (!widths[c] || len > widths[c]) widths[c] = len;
+        // Text is always written as text, never as a formula, so nothing in a name can run in Excel.
+        if (typeof v === 'number' && isFinite(v)) body += '<c r="' + ref + '"' + bold + '><v>' + v + '</v></c>';
+        else body += '<c r="' + ref + '"' + bold + ' t="inlineStr"><is><t xml:space="preserve">' + xmlEsc(v) + '</t></is></c>';
+      });
+      body += '</row>';
+    });
+    const cols = widths.length ? '<cols>' + Array.from(widths, (w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + Math.min(60, Math.max(9, (w || 0) + 2)) + '" customWidth="1"/>').join('') + '</cols>' : '';
+    const pane = sheet.freeze ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="' + sheet.freeze + '" topLeftCell="A' + (sheet.freeze + 1) + '" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' : '';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' + pane + cols + '<sheetData>' + body + '</sheetData></worksheet>';
+  }
+
+  /** sheets: [{ name, rows: [[text | number]], bold: [row indexes], freeze: rows to freeze }] -> Uint8Array of an .xlsx file. */
+  GB.buildXlsx = function (sheets) {
+    const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const names = [];
+    sheets.forEach((sh, i) => {
+      let n = String(sh.name || 'Sheet' + (i + 1)).replace(/[\[\]:*?\/\\]/g, ' ').slice(0, 31).trim() || 'Sheet' + (i + 1);
+      while (names.indexOf(n.toLowerCase()) >= 0) n = n.slice(0, 28) + ' ' + (i + 1);
+      names.push(n.toLowerCase()); sh.safeName = n;
+    });
+    const files = [
+      { name: '[Content_Types].xml', text: X + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        sheets.map((sh, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>' },
+      { name: '_rels/.rels', text: X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + rel + '/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'xl/workbook.xml', text: X + '<workbook xmlns="' + main + '" xmlns:r="' + rel + '"><sheets>' + sheets.map((sh, i) => '<sheet name="' + xmlEsc(sh.safeName) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', text: X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        sheets.map((sh, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + rel + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+        '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + rel + '/styles" Target="styles.xml"/></Relationships>' },
+      { name: 'xl/styles.xml', text: X + '<styleSheet xmlns="' + main + '"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' }
+    ].concat(sheets.map((sh, i) => ({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', text: sheetXml(sh) })));
+    return zipFiles(files.map(f => ({ name: f.name, data: utf8(f.text) })));
+  };
+
+  /** The results as a three-sheet workbook: every student, the Canvas upload, and a summary of the setup. */
+  GB.buildResultsWorkbook = function (st, res, madeOn) {
+    const sc = st.scheme, n4 = x => (x == null || !isFinite(x) ? '' : Number(GB.fmt(x, 4)));
+    const head = ['Student', 'Canvas ID', 'SIS User ID', 'SIS Login ID', 'Section', 'In upload'];
+    sc.components.forEach(c => head.push((c.name || c.id) + ' (%)'));
+    head.push('Course grade (%)', 'Letter before bonus');
+    sc.bonus.items.forEach(b => head.push('Bonus: ' + (b.name || b.id)));
+    head.push('Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Grade so far (%)', 'Share of grade counted (%)', 'Notes');
+    const grades = [head];
+    res.students.forEach(r => {
+      const row = [r.name, r.ids.id, r.ids.sisUserId, r.ids.sisLoginId, r.section, r.excluded ? 'no' : 'yes'];
+      sc.components.forEach(c => row.push(r.comps[c.id] && r.comps[c.id].value != null ? n4(r.comps[c.id].value * 100) : ''));
+      row.push(n4(r.percent), r.letter);
+      sc.bonus.items.forEach(b => row.push(r.bonus.items[b.id] ? n4(r.bonus.items[b.id].worth) : ''));
+      const notes = [];
+      if (r.bumped) notes.push('letter raised by bonus');
+      if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
+      Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
+      row.push(n4(r.bonus.total), n4(r.finalPercent), r.finalLetter, r.soFar ? n4(r.soFar.percent) : '', r.soFar ? n4(r.soFar.weight) : '', notes.join('; '));
+      grades.push(row);
+    });
+
+    const up = GB.buildCanvasCSV(st, res, res.readyColumns || []);
+    const meta = st.roster ? st.roster.metaRows.length : 0;
+    const upload = up.columns ? up.rows.map((row, r) => row.map((v, c) => { const x = GB.num(v); return r > meta && c >= up.idColumns && x != null && !isNaN(x) ? x : v; })) : [['No Canvas column is ready yet.']];
+
+    const s = res.stats || {}, p = s.percent || {}, sf = s.soFar || {};
+    const sum = [['Grade Transfer results'], ['Made on', madeOn || ''], [], ['Students graded', s.graded || 0], ['Left out', s.excluded || 0]];
+    if (p.n) sum.push(['Course grade: average (%)', n4(p.mean)], ['Course grade: median (%)', n4(p.median)], ['Course grade: lowest (%)', n4(p.min)], ['Course grade: highest (%)', n4(p.max)], ['Course grade: standard deviation', n4(p.sd)]);
+    else if (sf.n) sum.push(['The course grade is not complete yet.'], ['Grade so far: average (%)', n4(sf.mean)], ['Grade so far: median (%)', n4(sf.median)], ['Share of the grade counted so far (%)', n4(s.soFarWeight)]);
+    const bold = [0];
+    sum.push([]); bold.push(sum.length); sum.push(['Part', 'Short name', 'Weight (%)', 'Average (%)', 'Median (%)', 'Students with a value']);
+    sc.components.forEach(c => { const x = (s.comps && s.comps[c.id]) || {}; sum.push([c.name || c.id, c.id, Number(c.weight) || 0, x.n ? n4(x.mean * 100) : '', x.n ? n4(x.median * 100) : '', x.n || 0]); });
+    if (res.letterCounts && res.letterCounts.length && p.n) {
+      sum.push([]); bold.push(sum.length); sum.push(['Letter', 'Cutoff (%)', 'Before bonus', 'Final']);
+      res.letterCounts.forEach(x => sum.push([x.letter, x.min, x.before, x.after]));
+    }
+    const rule = sc.bonus.rule;
+    sum.push([]); bold.push(sum.length); sum.push(['Bonus']);
+    sc.bonus.items.forEach(b => sum.push([b.name || b.id, b.type === 'count' ? 'points per appearance' : 'multiplied by', Number(b.scale)]));
+    sum.push(['Rule', rule.mode === 'step' ? 'If total bonus is ' + (rule.op === '>=' ? 'at least ' : 'more than ') + rule.threshold + ', the letter moves up ' + rule.steps + ' step(s)' + (rule.bumpLowest === false ? ', except the lowest letter' : '')
+      : rule.mode === 'points' ? 'Each bonus point adds ' + rule.pointsPer + ' percentage points' + (rule.cap != null && rule.cap !== '' ? ', up to ' + rule.cap : '') : 'Bonus is reported only']);
+    const open = res.issues.filter(i => i.level !== 'info');
+    sum.push([]); bold.push(sum.length); sum.push([open.length ? 'Open questions when this file was made' : 'No open questions when this file was made']);
+    open.forEach(i => sum.push([i.level === 'block' ? 'Needs an answer' : 'Please confirm', i.title]));
+    return [{ name: 'Grades', rows: grades, bold: [0], freeze: 1 }, { name: 'Canvas upload', rows: upload, bold: [0], freeze: 1 }, { name: 'Summary', rows: sum, bold }];
   };
 
   /* ================= made-up sample data ================= */

@@ -9,8 +9,10 @@ src = root / "src"
 page = (src / "shell.html").read_text(encoding="utf-8")
 for mark, name in (("/*__CSS__*/", "style.css"), ("/*__ENGINE__*/", "engine.js"), ("/*__APP__*/", "app.js")):
     text = (src / name).read_text(encoding="utf-8")
-    if "</script" in text.lower() or "</style" in text.lower():
-        raise SystemExit(f"{name} contains a closing tag that would break the page")
+    # A script block ends at "</script" and a style block at "</style" followed by ">" or a space.
+    closer = "</style>" if name.endswith(".css") else "</script"
+    if closer in text.lower():
+        raise SystemExit(f"{name} contains {closer!r}, which would end its block early and break the page")
     if page.count(mark) != 1:
         raise SystemExit(f"marker {mark} must appear exactly once in shell.html")
     page = page.replace(mark, text)

@@ -6,6 +6,7 @@
 *.xls
 grade_transfer_setup_*.json
 *_setup.json
+grade_transfer_work_*.json
 
 # Local clutter
 _tmp/
