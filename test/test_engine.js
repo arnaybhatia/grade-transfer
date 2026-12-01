@@ -627,7 +627,7 @@ test('hostile: random garbage never throws and never yields a grade from a non-n
 const fs = require('fs');
 const FIX = path.join(__dirname, 'fixtures');
 const fixture = name => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
-const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386', '38a5d22'];
+const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386', '38a5d22', '6c3273f'];
 const EXPECTED = fixture('expected_sample.json');
 
 /** Rebuild the page's state from a saved session, the way the page does when it opens one. */
@@ -685,20 +685,23 @@ test('compat: a setup file from every released version opens and grades the clas
 });
 
 test('compat: work files and autosaved sessions from released versions reopen with identical grades', () => {
-  ['work_9229007.json', 'work_e0d8386.json', 'work_38a5d22.json', 'autosave_1ce7304.json', 'autosave_e0d8386.json', 'autosave_38a5d22.json'].forEach(name => {
+  // Files saved from v1.6.0 on store each confirmation together with what it was about, so they reopen with nothing to ask.
+  const V16 = ['work_6c3273f.json', 'autosave_6c3273f.json'];
+  ['work_9229007.json', 'work_e0d8386.json', 'work_38a5d22.json', 'autosave_1ce7304.json', 'autosave_e0d8386.json', 'autosave_38a5d22.json'].concat(V16).forEach(name => {
     const got = GB.readWork(fixture(name));
     assert.deepStrictEqual(got.notes, [], name);
     const x = got.session;
-    assert.strictEqual(x.step, 'review', name + ': it reopens on the step it was saved on');
+    assert.strictEqual(x.step, V16.indexOf(name) >= 0 ? 'export' : 'review', name + ': it reopens on the step it was saved on');
     assert.deepStrictEqual(Object.keys(x.files), ['gs', 'final', 'sec', 'jam'], name);
     assert.deepStrictEqual(x.excluded, { 72: true }, name);
     assert.strictEqual(Object.keys(x.files.gs.manual).length, 2, name + ': rows marked as not in the class are remembered');
     const st = stateFromSession(x);
     let res = GB.compute(st);
-    // Sessions saved before v1.6 never confirmed the zero of the student with no row. They reopen with that one
-    // question and nothing else. Sessions saved later already carry the answer.
+    // Sessions saved before v1.6 never confirmed the zeros of students with no row. They reopen with those two
+    // questions and nothing else. Sessions saved by v1.6.0 or later carry the answers and reopen ready.
     const open = res.issues.filter(i => i.level !== 'info').map(i => i.level + ' ' + i.key).sort();
-    assert.deepStrictEqual(open, ['warn missing:gs:1:2', 'warn missing:jam:28:1'], name + ': only the two safety questions that older versions did not ask');
+    if (V16.indexOf(name) >= 0) { assert.deepStrictEqual(open, [], name + ': every answer is still there'); assert.ok(res.ready, name); }
+    else assert.deepStrictEqual(open, ['warn missing:gs:1:2', 'warn missing:jam:28:1'], name + ': only the two safety questions that older versions did not ask');
     yesAll(st);
     res = GB.compute(st);
     assert.ok(res.ready, name + ' ' + JSON.stringify(res.issues.filter(i => i.level !== 'info').map(i => i.key)));
