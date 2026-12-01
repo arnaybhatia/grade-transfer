@@ -14,14 +14,36 @@
 
   const S = {
     step: 'roster', welcome: true, rosterName: '', rosterTable: null, roster: null, files: {}, excluded: {},
-    scheme: null, res: null,
+    scheme: null, res: null, rosterRows: null, restoredAt: null, save: { on: true, at: null, error: false, gen: 0 },
     ui: { sort: { k: 'name', d: 1 }, q: '', filter: 'all', picker: null, pickQ: '', pickAll: false }
   };
+
+  /* ================= light and dark ================= */
+  const THEME_KEY = 'grade-transfer-theme';
+  let themeMem = 'auto';
+  try { const t = localStorage.getItem(THEME_KEY); if (t === 'light' || t === 'dark') themeMem = t; } catch (e) { /* storage unavailable */ }
+  function applyTheme() {
+    const dark = themeMem === 'dark' || (themeMem === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const b = $('#themeBtn');
+    if (b) b.textContent = 'Theme: ' + (themeMem === 'auto' ? 'Auto' : themeMem === 'dark' ? 'Dark' : 'Light');
+  }
+  if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme());
 
   /* ================= setup (no student data) ================= */
 
   function normalizeScheme(o) {
     if (!o || typeof o !== 'object' || !Array.isArray(o.slots) || !Array.isArray(o.components)) throw new Error('This is not a Grade Transfer setup file.');
+    const okId = v => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(v) && !/^(__proto__|constructor|prototype)$/.test(v);
+    const items = o.bonus && Array.isArray(o.bonus.items) ? o.bonus.items : [];
+    if (o.slots.length > 60 || o.components.length > 200 || items.length > 200 || (Array.isArray(o.scale) && o.scale.length > 60) || (Array.isArray(o.export) && o.export.length > 400)) throw new Error('This setup file is larger than this page accepts.');
+    if (!o.slots.every(x => x && typeof x === 'object' && okId(x.id)) || !items.every(x => x && typeof x === 'object' && okId(x.id)) ||
+        !o.components.every(x => x && typeof x === 'object' && Array.isArray(x.cols || []) && (x.cols || []).every(c => c && typeof c === 'object' && typeof c.h === 'string')) ||
+        !items.every(x => Array.isArray(x.cols || []) && (x.cols || []).every(h => typeof h === 'string')) ||
+        (Array.isArray(o.scale) && !o.scale.every(x => x && typeof x === 'object')) || (Array.isArray(o.export) && !o.export.every(x => x && typeof x === 'object')))
+      throw new Error('This setup file is damaged or was not made by this page.');
+    if (new Set(o.slots.map(x => x.id)).size !== o.slots.length) throw new Error('This setup file lists the same file slot twice.');
+    o.components.forEach(x => { if (!x.cols) x.cols = []; }); items.forEach(x => { if (!x.cols) x.cols = []; });
     const b = GB.blankScheme();
     const sc = Object.assign({}, b, o);
     sc.bonus = { items: (o.bonus && Array.isArray(o.bonus.items)) ? o.bonus.items : [], rule: Object.assign(b.bonus.rule, (o.bonus && o.bonus.rule) || {}) };
@@ -40,6 +62,82 @@
   }
   const slotOf = id => S.scheme.slots.find(s => s.id === id);
   const stateForEngine = () => ({ rosterTable: S.rosterTable, roster: S.roster, files: S.files, excluded: S.excluded, scheme: S.scheme });
+
+  /* ================= saving work in this browser ================= */
+  /* The opened files and every answer are kept in this browser's own storage on this computer,
+     so closing the page does not lose work. Nothing is sent anywhere. */
+  const AUTOSAVE_PREF = 'grade-transfer-autosave', SESSION_LS = 'grade-transfer-session-v1';
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      let req;
+      try { req = indexedDB.open('grade-transfer', 1); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = () => req.result.createObjectStore('kv');
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = db.transaction('kv', mode), r = fn(tx.objectStore('kv'));
+          tx.oncomplete = () => { db.close(); resolve(r.result); };
+          tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+        } catch (e) { db.close(); reject(e); }
+      };
+    });
+  }
+  async function storeWrite(v) {
+    try { await idb('readwrite', s => s.put(v, 'session')); try { localStorage.removeItem(SESSION_LS); } catch (e) { /* ignore */ } }
+    catch (e) { localStorage.setItem(SESSION_LS, JSON.stringify(v)); }
+  }
+  async function storeRead() {
+    try { const v = await idb('readonly', s => s.get('session')); if (v) return v; } catch (e) { /* fall through */ }
+    try { const raw = localStorage.getItem(SESSION_LS); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+  }
+  async function storeErase() {
+    try { await idb('readwrite', s => s.delete('session')); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem(SESSION_LS); } catch (e) { /* ignore */ }
+  }
+  const hasWork = () => !!S.roster || Object.keys(S.files).length > 0;
+  function snapshot() {
+    const files = {};
+    Object.keys(S.files).forEach(id => { const f = S.files[id]; files[id] = { name: f.name, rows: f.rows, manual: f.manual }; });
+    return { v: 1, at: Date.now(), step: S.step, rosterName: S.rosterName, rosterRows: S.rosterRows, files, excluded: S.excluded, scheme: S.scheme };
+  }
+  let saveTimer = null;
+  function eraseSaved() { S.save.gen++; clearTimeout(saveTimer); saveTimer = null; S.save.at = null; S.save.error = false; return storeErase(); }
+  function saveSoon() {
+    if (S.save.on && hasWork()) { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 500); }
+    else if (S.save.at) eraseSaved();
+    showSaveStatus();
+  }
+  async function saveNow() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!S.save.on || !hasWork()) return;
+    const gen = S.save.gen;
+    try {
+      const snap = JSON.parse(JSON.stringify(snapshot()));
+      await storeWrite(snap);
+      if (gen !== S.save.gen) { await storeErase(); return; }
+      S.save.at = snap.at; S.save.error = false;
+    } catch (e) { S.save.error = true; }
+    showSaveStatus();
+  }
+  const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  function showSaveStatus() {
+    const el = $('#saveStatus');
+    if (!el) return;
+    $('#saveText').textContent = !S.save.on ? 'Autosave is off' : S.save.error ? 'Could not save' : (S.save.at && hasWork()) ? 'Saved at ' + clock(S.save.at) : 'Autosave is on';
+    el.dataset.state = !S.save.on ? 'off' : S.save.error ? 'error' : 'on';
+  }
+  function applySession(s) {
+    if (!s || s.v !== 1 || !s.scheme || !Array.isArray(s.scheme.slots) || !Array.isArray(s.scheme.components)) return false;
+    S.scheme = s.scheme; S.files = {};
+    S.rosterName = ''; S.rosterTable = null; S.roster = null; S.rosterRows = null; S.excluded = {};
+    if (s.rosterRows) loadRoster(s.rosterName || 'Canvas export', s.rosterRows);
+    Object.keys(s.files || {}).forEach(id => { const f = s.files[id]; if (slotOf(id) && f && f.rows && loadSlot(id, f.name, f.rows)) S.files[id].manual = f.manual || {}; });
+    if (S.roster) S.excluded = s.excluded || {};
+    S.step = STEPS.some(x => x[0] === s.step) ? s.step : 'roster';
+    S.welcome = false; S.save.at = s.at; S.restoredAt = s.at;
+    return hasWork();
+  }
 
   /* ================= reading files ================= */
 
@@ -160,7 +258,7 @@
   function loadRoster(name, rows) {
     const t = GB.makeTable(rows, 1);
     if (!t) return false;
-    S.rosterName = name; S.rosterTable = t; S.roster = GB.analyzeCanvas(t);
+    S.rosterName = name; S.rosterRows = rows; S.rosterTable = t; S.roster = GB.analyzeCanvas(t);
     S.excluded = {};
     S.roster.students.forEach(s => { if (s.isTest) S.excluded[s.i] = true; });
     Object.keys(S.files).forEach(id => { S.files[id].manual = {}; autoKey(id); });
@@ -237,8 +335,8 @@
   const inp = (path, value, o) => '<input ' + ((o && o.type) ? 'type="' + o.type + '" ' : '') + 'class="' + ((o && o.cls) || '') + '" data-set="' + path + '"' +
     ((o && o.num) ? ' data-num inputmode="decimal"' : '') + ((o && o.nul) ? ' data-null' : '') + ((o && o.ph) ? ' placeholder="' + esc(o.ph) + '"' : '') +
     ((o && o.title) ? ' title="' + esc(o.title) + '"' : '') + ' value="' + esc(value == null ? '' : value) + '">';
-  const head = (title, lead) => '<h2>' + esc(title) + '</h2><p class="lead">' + lead + '</p>';
-  const dropzone = (target, title, hint) => '<label class="drop" tabindex="0" data-drop="' + esc(target) + '"><b>' + esc(title) + '</b><span class="muted">' + hint +
+  const head = (title, lead) => { S.ui.head = { title, lead }; return ''; };
+  const dropzone = (target, title, hint) => '<label class="drop" tabindex="0" data-drop="' + esc(target) + '"><span class="up" aria-hidden="true"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M10 13.5V4.5M6.5 7.8L10 4.3l3.5 3.5M4.5 13.5v1.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3v-1.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span><b>' + esc(title) + '</b><span class="muted">' + hint +
     '</span><input type="file" data-file="' + esc(target) + '" accept=".csv,.tsv,.txt,.xlsx,.xlsm"></label>' +
     '<div class="small mt">' + btn('Or paste cells copied from a spreadsheet', 'paste', { target }, 'ghost') + '</div>';
 
@@ -249,7 +347,14 @@
     if (!d.open) d.showModal();
   }
 
-  const ICON = { block: ['⛔', 'Needs an answer'], warn: ['⚠️', 'Please confirm'], info: ['ℹ️', 'For your information'] };
+  const sym = (inner, cls, size) => '<svg class="sym ' + cls + '" viewBox="0 0 20 20" width="' + (size || 20) + '" height="' + (size || 20) + '" aria-hidden="true">' + inner + '</svg>';
+  const SYM = {
+    block: s => sym('<circle cx="10" cy="10" r="9"/><rect class="g" x="9" y="4.8" width="2" height="6.8" rx="1"/><circle class="g" cx="10" cy="14.3" r="1.2"/>', 'red', s),
+    warn: s => sym('<path d="M10 1.6c.75 0 1.4.4 1.78 1.05l6.9 12.1c.75 1.3-.2 2.95-1.78 2.95H3.1c-1.58 0-2.53-1.65-1.78-2.95l6.9-12.1C8.6 2 9.25 1.6 10 1.6z"/><rect class="g" x="9" y="6.6" width="2" height="5.8" rx="1"/><circle class="g" cx="10" cy="14.7" r="1.15"/>', 'orange', s),
+    info: s => sym('<circle cx="10" cy="10" r="9"/><circle class="g" cx="10" cy="5.9" r="1.2"/><rect class="g" x="9" y="8.5" width="2" height="6.6" rx="1"/>', 'gray', s),
+    good: s => sym('<circle cx="10" cy="10" r="9"/><path class="s" d="M5.9 10.4l2.8 2.8 5.5-6.1"/>', 'green', s)
+  };
+  const ICON = { block: [SYM.block(), 'Needs an answer'], warn: [SYM.warn(), 'Please confirm'], info: [SYM.info(), 'For your information'] };
   function issueHtml(is, here) {
     const pre = is.key.split(':')[0];
     const a = [];
@@ -262,7 +367,7 @@
     if (is.key === 'test-student') a.push(btn('Leave it out', 'excludeTest'));
     if (is.students && is.students.length) a.push(btn('Show who', 'showStudents', { key: is.key }));
     if (is.step !== here && is.step !== 'review') a.push(btn('Go to "' + stepName(is.step) + '"', 'go', { step: is.step }));
-    return '<div class="issue ' + is.level + '"><div class="ico" aria-hidden="true">' + ICON[is.level][0] + '</div><div><div class="kind">' + ICON[is.level][1] +
+    return '<div class="issue ' + is.level + '"><div class="ico">' + ICON[is.level][0] + '</div><div><div class="kind">' + ICON[is.level][1] +
       '</div><div class="title">' + esc(is.title) + '</div>' + (is.detail ? '<div class="detail">' + esc(is.detail) + '</div>' : '') +
       (a.length ? '<div class="acts">' + a.join('') + '</div>' : '') + '</div></div>';
   }
@@ -279,17 +384,38 @@
 
   /* ================= navigation ================= */
 
+  const CHECK = '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6.4l2.3 2.3 4.7-5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   function renderNav() {
     $('#nav').innerHTML = STEPS.map(([id, label], n) => {
-      const mine = S.res.issues.filter(i => i.step === id);
+      const mine = S.res.issues.filter(i => i.step === id && i.key !== 'no-roster');
       const b = mine.filter(i => i.level === 'block').length, w = mine.filter(i => i.level === 'warn').length;
-      let badge = '';
-      if (b) badge = '<span class="badge block" title="Needs an answer">' + b + ' to answer</span>';
-      else if (w) badge = '<span class="badge warn" title="Please confirm">' + w + ' to confirm</span>';
-      else if (S.roster && (id !== 'export' || S.res.ready)) badge = '<span class="badge ok" title="Nothing open">✓</span>';
-      return '<button class="step" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="n">' + (n + 1) +
-        '</span><span class="label">' + label + '</span>' + badge + '</button>';
+      let state = 'todo', note = '', dot = String(n + 1);
+      if (b) { state = 'bad'; note = b + ' to answer'; dot = '!'; }
+      else if (w) { state = 'warn'; note = w + ' to confirm'; dot = '!'; }
+      else if (S.roster && (id !== 'export' || S.res.ready)) { state = 'done'; dot = CHECK; }
+      return '<button class="st ' + state + '" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="dot">' + dot +
+        '</span><span class="st-text"><span class="st-name">' + label + '</span>' + (note ? '<span class="st-note">' + note + '</span>' : '') + '</span></button>';
     }).join('');
+  }
+
+  function slotPill(id) {
+    const lk = S.res.links[id];
+    const open = S.res.issues.filter(x => x.slot === id && x.level !== 'info');
+    if (open.length) return '<span class="pill ' + (open.some(x => x.level === 'block') ? 'bad' : 'warn') + '">' + plural(open.length, 'thing') + ' to sort out</span>';
+    if (lk) return '<span class="pill ok">' + plural(lk.rowsByStudent.size, 'student') + ' matched</span>';
+    return '';
+  }
+
+  function weightsCard(wsum) {
+    const parts = S.scheme.components.filter(c => Number(c.weight) > 0);
+    if (!parts.length) return '';
+    let bar = '<div class="wbar" role="img" aria-label="How the weights add up">';
+    parts.forEach(c => {
+      const w = Number(c.weight);
+      bar += '<div class="wseg" style="flex:' + w + ' 1 0" data-tip="' + esc((c.name || c.id) + ': ' + num(w, 2) + '% of the grade') + '"><span>' + esc(c.id) + '</span><b>' + num(w, 2) + '%</b></div>';
+    });
+    if (wsum < 100 - 1e-6) bar += '<div class="wseg empty" style="flex:' + (100 - wsum) + ' 1 0" data-tip="' + esc('Not assigned: ' + num(100 - wsum, 2) + '%') + '"><span>not assigned</span></div>';
+    return '<div class="card"><div class="row mid"><h3 class="grow" style="margin:0">How the grade adds up</h3><span class="bar-total">' + num(wsum, 4) + '% in total</span></div>' + bar + '</div></div>';
   }
 
   /* ================= step 1: class list ================= */
@@ -309,7 +435,7 @@
         'In Canvas: Grades, then Export, then Export Entire Gradebook.') + '</div>';
     }
     const r = S.roster, kept = r.students.filter(s => !S.excluded[s.i]).length;
-    const sections = {};
+    const sections = Object.create(null);
     r.students.forEach(s => { if (!S.excluded[s.i]) sections[s.section || '(no section)'] = (sections[s.section || '(no section)'] || 0) + 1; });
     const idNames = { id: 'ID', sisUserId: 'SIS User ID', sisLoginId: 'SIS Login ID', integrationId: 'Integration ID' };
     const have = Object.keys(idNames).filter(k => r.cols[k] >= 0 && r.students.some(s => s.ids[k])).map(k => idNames[k]);
@@ -324,7 +450,7 @@
       r.students.map(s => '<tr class="' + (S.excluded[s.i] ? 'out' : '') + '"><td><input type="checkbox" data-change="include" data-i="' + s.i + '"' + (S.excluded[s.i] ? '' : ' checked') + ' aria-label="Include ' + esc(s.name) + '"></td><td>' +
         esc(s.name) + (s.isTest ? ' <span class="tag">Canvas test student</span>' : '') + '</td><td>' + esc(s.ids.sisLoginId) + '</td><td>' + esc(s.ids.sisUserId) + '</td><td>' + esc(s.section) + '</td></tr>').join('') +
       '</tbody></table></div></details></div>';
-    return h + '<div class="row">' + btn('Next: score files', 'go', { step: 'files' }, 'primary') + '</div>';
+    return h;
   }
 
   /* ================= step 2: score files ================= */
@@ -339,13 +465,13 @@
   function slotCard(slot, i) {
     const f = S.files[slot.id], lk = S.res.links[slot.id], users = usedBy(slot.id);
     let h = '<div class="card"><div class="row">' + field('What this file is', inp('scheme.slots.' + i + '.label', slot.label), 'grow') +
-      (!users.length ? btn('Remove', 'rmSlot', { i }, 'danger') : '') + '</div>' +
+      (!users.length ? btn('Remove', 'rmSlot', { i }, 'danger right') : '') + '</div>' +
       '<p class="small muted mt">' + (users.length ? 'Used for: ' + users.map(esc).join(', ') : 'Not used by any part of the grade yet.') + '</p>';
     h += S.res.issues.filter(x => x.slot === slot.id && x.step === 'files').sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'files')).join('');
     if (!f) return h + '<div class="mt">' + dropzone(slot.id, 'Drop the file here, or click to choose it', 'CSV from Gradescope, or any CSV or Excel sheet.') + '</div></div>';
 
     const t = f.table;
-    h += '<div class="row mid mt"><div class="grow"><b>' + esc(f.name) + '</b> <span class="muted">· ' + plural(t.body.length, 'row') + ', ' + plural(t.headers.length, 'column') + '</span></div>' +
+    h += '<div class="row mid mt"><div class="grow"><b>' + esc(f.name) + '</b> <span class="muted">· ' + plural(t.body.length, 'row') + ', ' + plural(t.headers.length, 'column') + '</span></div>' + slotPill(slot.id) +
       btn('Use a different file', 'clearSlot', { slot: slot.id }) + '</div>';
     h += '<div class="row mt">' + field('Column names are on row', '<input class="num" type="number" min="0" max="50" data-change="headerRow" data-slot="' + esc(slot.id) + '" value="' + t.headerRow + '" title="0 means the sheet has no row of column names">') +
       '<div class="grow scroll"><table><thead><tr>' + t.headers.slice(0, 7).map(x => '<th>' + esc(x) + '</th>').join('') + (t.headers.length > 7 ? '<th>…</th>' : '') + '</tr></thead><tbody>' +
@@ -390,7 +516,7 @@
     return head('Score files', 'Add each file that holds scores: Gradescope exports, attendance sheets, sign-in lists. The page works out which column identifies the student and shows you who did not match.') +
       S.res.issues.filter(x => x.step === 'files' && !x.slot).map(x => issueHtml(x, 'files')).join('') +
       S.scheme.slots.map(slotCard).join('') +
-      '<div class="row">' + btn('Add another file', 'addSlot') + btn('Next: course grade', 'go', { step: 'formula' }, 'primary') + '</div>';
+      '<div class="row">' + btn('Add another file', 'addSlot') + '</div>';
   }
 
   /* ================= column picker (shared by grade parts and bonus) ================= */
@@ -420,7 +546,7 @@
       field('Short name', inp('scheme.components.' + n + '.id', c.id, { cls: 'short', title: 'Used in formulas. Letters, digits and underscores.' })) +
       field('Weight %', inp('scheme.components.' + n + '.weight', c.weight, { cls: 'num', num: true, title: 'Use 0 if it is for information only' })) +
       field('Comes from', '<select data-change="compType" data-n="' + n + '">' + opt('columns', 'Score columns in a file', c.type) + opt('formula', 'A formula of other parts', c.type) + '</select>') +
-      btn('Remove', 'rmComp', { n }, 'danger') + '</div>' + mine.map(x => issueHtml(x, 'formula')).join('');
+      btn('Remove', 'rmComp', { n }, 'danger right') + '</div>' + mine.map(x => issueHtml(x, 'formula')).join('');
     if (c.type === 'formula') {
       h += '<div class="mt">' + field('Formula', inp('scheme.components.' + n + '.formula', c.formula, { ph: 'max(MT1, avg(MT2, FINAL))' })) +
         '<p class="small muted mt">Use the short names of other parts (' + (S.scheme.components.filter(x => x !== c).map(x => esc(x.id)).join(', ') || 'none yet') +
@@ -447,9 +573,8 @@
     const sc = S.scheme, wsum = sc.components.reduce((a, c) => a + (Number(c.weight) || 0), 0);
     return head('Course grade', 'List the parts of the grade and what each one is worth. A part is either score columns from a file, or a formula built from other parts.') +
       S.res.issues.filter(x => x.step === 'formula' && x.comp == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'formula')).join('') +
-      sc.components.map(compCard).join('') +
-      '<div class="card row mid"><div class="grow bar-total">Weights add up to ' + num(wsum, 4) + '%</div>' + btn('Add a part', 'addComp') + '</div>' +
-      '<div class="row">' + btn('Next: bonus', 'go', { step: 'bonus' }, 'primary') + '</div>';
+      weightsCard(wsum) + sc.components.map(compCard).join('') +
+      '<div class="row">' + btn('Add a part', 'addComp') + '</div>';
   }
 
   /* ================= step 4: bonus ================= */
@@ -462,7 +587,7 @@
         opt('count', 'Count how many times a student appears', b.type) + '</select>') +
       field('File', slotSelect('scheme.bonus.items.' + n + '.slot', b.slot)) +
       field(b.type === 'count' ? 'Points per appearance' : 'Multiply by', inp('scheme.bonus.items.' + n + '.scale', b.scale, { cls: 'num', num: true })) +
-      btn('Remove', 'rmBonus', { n }, 'danger') + '</div>' + mine.map(x => issueHtml(x, 'bonus')).join('');
+      btn('Remove', 'rmBonus', { n }, 'danger right') + '</div>' + mine.map(x => issueHtml(x, 'bonus')).join('');
     if (b.type === 'columns') {
       h += '<h4>Columns (' + b.cols.length + ')</h4><div class="chips">' + b.cols.map((x, k) => '<span class="chip' + (f && f.table.headers.indexOf(x) < 0 ? ' lost' : '') + '">' + esc(x) +
         (f && f.table.headers.indexOf(x) < 0 ? ' (not in file)' : '') + '<button data-act="rmCol" data-kind="b" data-n="' + n + '" data-k="' + k + '" aria-label="Remove ' + esc(x) + '">×</button></span>').join('') +
@@ -498,8 +623,7 @@
     return head('Bonus', 'Bonus points come from things outside the weighted grade: handouts, section attendance, review sessions. Say where they come from, then what they do.') +
       S.res.issues.filter(x => x.step === 'bonus' && x.bonus == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') +
       sc.bonus.items.map(bonusCard).join('') + '<div class="row" style="margin-bottom:14px">' + btn('Add a bonus source', 'addBonus') + '</div>' + rule +
-      (bonusVals.length && sc.bonus.items.length ? '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount' + (r.mode === 'step' && isFinite(Number(r.threshold)) && r.threshold !== '' && r.threshold != null ? ', and where the cutoff sits' : '') + '</div>' + bonusChart(bonusVals) + '</div>' : '') +
-      '<div class="row">' + btn('Next: letter grades', 'go', { step: 'scale' }, 'primary') + '</div>';
+      (bonusVals.length && sc.bonus.items.length ? '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount' + (r.mode === 'step' && isFinite(Number(r.threshold)) && r.threshold !== '' && r.threshold != null ? ', and where the cutoff sits' : '') + '</div>' + bonusChart(bonusVals) + '</div>' : '');
   }
 
   /* ================= step 5: letter grades ================= */
@@ -515,8 +639,7 @@
       '<div class="card"><h3>Rounding</h3><div class="sentence">Before choosing the letter, <select data-set="scheme.rounding.mode">' + opt('none', 'use the exact percentage', sc.rounding.mode) + opt('round', 'round the percentage', sc.rounding.mode) + '</select>' +
       (sc.rounding.mode === 'round' ? ' to ' + inp('scheme.rounding.decimals', sc.rounding.decimals, { cls: 'num', num: true }) + ' decimal place(s).' : '') + '</div>' +
       '<div class="sentence">Mark students who are within ' + inp('scheme.nearMargin', sc.nearMargin, { cls: 'num', num: true }) + ' percentage points below a cutoff, so you can look at them.</div></div>' +
-      (S.res.stats && S.res.stats.percent.n ? '<div class="card chart wide"><h3>Where the cutoffs fall</h3><div class="sub">Course grade before bonus, one bar per percentage point</div>' + curveChart() + '</div>' : '') +
-      '<div class="row">' + btn('Next: review', 'go', { step: 'review' }, 'primary') + '</div>';
+      (S.res.stats && S.res.stats.percent.n ? '<div class="card chart wide"><h3>Where the cutoffs fall</h3><div class="sub">Course grade before bonus, one bar per percentage point</div>' + curveChart() + '</div>' : '');
   }
 
   /* ================= charts ================= */
@@ -673,7 +796,7 @@
     let h = head('Review', 'Check the whole class before anything goes to Canvas. Click a student to see exactly how their grade was worked out.');
     if (!S.roster) return h + issuesFor('roster');
     h += openQuestions('review');
-    if (S.res.ready) h += '<div class="issue good"><div class="ico" aria-hidden="true">✅</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
+    if (S.res.ready) h += '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
     const notes = S.res.issues.filter(x => x.level === 'info');
     if (notes.length) h += '<details class="card nums" style="margin-top:0"><summary>' + plural(notes.length, 'note') + ' about the data (nothing you have to do)</summary><div class="mt">' + notes.map(x => issueHtml(x, 'review')).join('') + '</div></details>';
     const p = st.percent;
@@ -696,7 +819,7 @@
       '<select data-change="filter" aria-label="Show">' + [['all', 'Everyone'], ['bumped', 'Raised by bonus'], ['near', 'Close to a cutoff'], ['notes', 'Has a note'], ['open', 'Not computed yet'], ['out', 'Left out']].map(([v, l]) => opt(v, l, S.ui.filter)).join('') + '</select></div>' +
       '<div class="scroll tall" data-keep="students"><table><thead><tr><th title="Untick to leave a student out of the upload">In upload</th>' + th('name', 'Student') + sc.components.map(c => th('c:' + c.id, c.id, 'n')).join('') +
       th('percent', 'Grade', 'n') + th('letter', 'Letter') + th('bonus', 'Bonus', 'n') + th('final', 'Final') + '<th>Notes</th></tr></thead><tbody id="tbody">' + tableBody() + '</tbody></table></div></div>';
-    return h + '<div class="row">' + btn('Next: send to Canvas', 'go', { step: 'export' }, 'primary') + '</div>';
+    return h;
   }
 
   function showDetail(i) {
@@ -790,10 +913,32 @@
     const keep = {};
     document.querySelectorAll('[data-keep]').forEach(el => { keep[el.dataset.keep] = el.scrollTop; });
     renderNav();
-    $('#main').innerHTML = VIEWS[S.step]();
+    const back = S.restoredAt ? '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Picked up where you left off</div><div class="title">Your files and answers were saved in this browser.</div>' +
+      '<div class="detail">Last saved ' + esc(new Date(S.restoredAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })) + '. Nothing was sent anywhere.</div><div class="acts">' + btn('OK', 'dismissRestored', {}, 'primary') + btn('Start over instead', 'startOver') + '</div></div></div>' : '';
+    S.ui.head = { title: '', lead: '' };
+    const view = VIEWS[S.step]();
+    const at = STEPS.findIndex(x => x[0] === S.step);
+    const open = S.res.issues.filter(i => i.level !== 'info' && i.key !== 'no-roster').length;
+    const status = !S.roster ? '' : S.res.ready ? '<span class="pill ok">Ready to send</span>' : open ? '<span class="pill ' + (S.res.blocking ? 'bad' : 'warn') + '">' + plural(open, 'open question') + '</span>' : '';
+    $('#head').innerHTML = '<div><div class="eyebrow">Step ' + (at + 1) + ' of ' + STEPS.length + '</div><h1>' + esc(S.ui.head.title) + '</h1><p>' + S.ui.head.lead + '</p></div><div class="ph-side">' + status + '</div>';
+    $('#main').innerHTML = back + view;
+    $('#foot').innerHTML = (at > 0 ? btn('Back', 'go', { step: STEPS[at - 1][0] }) : '<span></span>') +
+      (at < STEPS.length - 1 ? btn('Next: ' + STEPS[at + 1][1], 'go', { step: STEPS[at + 1][0] }, 'primary') : '');
     document.querySelectorAll('[data-keep]').forEach(el => { if (keep[el.dataset.keep]) el.scrollTop = keep[el.dataset.keep]; });
   }
-  function refresh() { S.res = GB.compute(stateForEngine()); persist(); render(); }
+  function refresh() {
+    try { S.res = GB.compute(stateForEngine()); S.crashed = false; }
+    catch (e) {
+      // Should never happen. If it does, show it plainly instead of a blank page, and do not save over good work.
+      S.crashed = true;
+      S.res = { issues: [{ level: 'block', step: S.step, key: 'crash', title: 'Something in these files or settings could not be processed', detail: 'Nothing was calculated, so nothing can be downloaded. Undo your last change, or use Start over. Technical detail: ' + String(e && e.message).slice(0, 160) }],
+        students: [], links: {}, order: [], letterCounts: [], unresolved: [], blocking: 1, toConfirm: 0, ready: false,
+        stats: { percent: { n: 0 }, finalPercent: { n: 0 }, bonus: { n: 0 }, comps: {}, graded: 0, excluded: 0, bumped: 0, qualifies: 0, near: 0 } };
+    }
+    persist();
+    try { render(); } catch (e) { $('#main').innerHTML = '<div class="issue block"><div class="ico">' + SYM.block() + '</div><div><div class="kind">Needs an answer</div><div class="title">This step could not be shown</div><div class="detail">' + esc(String(e && e.message).slice(0, 160)) + '</div><div class="acts">' + btn('Start over', 'startOver') + '</div></div></div>'; }
+    if (!S.crashed) saveSoon();
+  }
   let pending = false;
   function refreshSoon() {
     if (pending) return;
@@ -825,7 +970,7 @@
   const newId = (prefix, list) => { let n = list.length + 1; while (list.some(x => x.id === prefix + n)) n++; return prefix + n; };
   const colsOf = (kind, n) => (kind === 'c' ? S.scheme.components[n].cols.map(x => x.h) : S.scheme.bonus.items[n].cols);
   function setCols(kind, n, headers) {
-    if (kind === 'c') { const c = S.scheme.components[n], old = Object.fromEntries(c.cols.map(x => [x.h, x])); c.cols = headers.map(h => old[h] || { h, max: null }); }
+    if (kind === 'c') { const c = S.scheme.components[n], old = new Map(c.cols.map(x => [x.h, x])); c.cols = headers.map(h => old.get(h) || { h, max: null }); }
     else S.scheme.bonus.items[n].cols = headers;
   }
 
@@ -834,13 +979,28 @@
   const ACT = {
     go: d => { S.step = d.step; S.ui.picker = null; render(); window.scrollTo(0, 0); },
     closeDlg: () => $('#dlg').close(),
+    theme: () => {
+      themeMem = themeMem === 'auto' ? 'light' : themeMem === 'light' ? 'dark' : 'auto';
+      try { if (themeMem === 'auto') localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, themeMem); } catch (e) { /* ignore */ }
+      applyTheme();
+    },
+    dismissRestored: () => { S.restoredAt = null; render(); },
+    eraseDamaged: () => { eraseSaved(); $('#dlg').close(); },
+    saveInfo: () => dialog('Your work is saved as you go',
+      '<p>' + (S.save.on ? 'The files you open and every answer you give are saved in this browser, on this computer. Close the page and open it again later, and you carry on where you stopped.' : 'Autosave is off. If you close the page, the files you opened and your answers are gone.') + '</p>' +
+      '<p class="mt muted">Saved work never leaves this computer. On a shared computer, turn autosave off or use Start over when you finish, so the next person cannot open it.</p>' +
+      (S.save.error && S.save.on ? '<p class="mt"><b>This browser refused to save.</b> It may be in private mode or out of space. Keep the page open until you have downloaded your files.</p>' : '') +
+      '<div class="row mt">' + (S.save.on ? btn('Turn autosave off and erase saved work', 'autosaveOff', {}, 'danger') : btn('Turn autosave on', 'autosaveOn', {}, 'primary')) + '</div>'),
+    autosaveOff: () => { S.save.on = false; try { localStorage.setItem(AUTOSAVE_PREF, 'off'); } catch (e) { /* ignore */ } eraseSaved(); $('#dlg').close(); showSaveStatus(); },
+    autosaveOn: () => { S.save.on = true; try { localStorage.removeItem(AUTOSAVE_PREF); } catch (e) { /* ignore */ } $('#dlg').close(); saveSoon(); },
     sample: () => loadSample(),
     useTemplate: () => { S.scheme = GB.templateScheme(); S.welcome = false; refresh(); },
     useBlank: () => { S.scheme = GB.blankScheme(); S.welcome = false; refresh(); },
     pickSetup: () => $('#setupFile').click(),
     saveSetup: () => download('grade_transfer_setup_' + today() + '.json', JSON.stringify(S.scheme, null, 2)),
     startOver: () => {
-      if (!confirm('Remove the files you opened and start again? Your setup (weights, cutoffs, column choices) is kept.')) return;
+      if (!confirm('Remove the files you opened and the work saved in this browser, and start again? Your setup (weights, cutoffs, column choices) is kept.')) return;
+      eraseSaved(); S.restoredAt = null; S.rosterRows = null;
       S.rosterName = ''; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.scheme = normalizeScheme(S.scheme); S.step = 'roster'; S.welcome = true;
       refresh();
     },
@@ -855,7 +1015,7 @@
       if (p.unterminatedQuote) return dialog('That could not be read', '<p>A quotation mark in the pasted text is never closed.</p>');
       accept(d.target, 'pasted cells', p.rows);
     },
-    clearRoster: () => { S.rosterName = ''; S.rosterTable = null; S.roster = null; S.excluded = {}; S.scheme.acks = {}; refresh(); },
+    clearRoster: () => { S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.excluded = {}; S.scheme.acks = {}; refresh(); },
     clearSlot: d => { delete S.files[d.slot]; slotOf(d.slot).missingPolicy = null; refresh(); },
     addSlot: () => { S.scheme.slots.push({ id: newId('s', S.scheme.slots), label: 'Another file', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null }); refresh(); },
     rmSlot: d => { const s = S.scheme.slots[Number(d.i)]; delete S.files[s.id]; S.scheme.slots.splice(Number(d.i), 1); refresh(); },
@@ -998,9 +1158,23 @@
     tip.style.left = Math.max(4, Math.min(window.innerWidth - w - 4, e.clientX + 12)) + 'px';
     tip.style.top = (e.clientY + 16 + hgt > window.innerHeight ? e.clientY - hgt - 10 : e.clientY + 16) + 'px';
   });
-  window.addEventListener('beforeunload', e => { if (S.roster) { e.preventDefault(); e.returnValue = ''; } });
+  // Browsers show their own "Leave site?" prompt for this. A page cannot change its wording.
+  window.addEventListener('beforeunload', e => { if (hasWork()) { if (saveTimer) saveNow(); e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) saveNow(); });
 
+  applyTheme();
   restore();
+  try { S.save.on = localStorage.getItem(AUTOSAVE_PREF) !== 'off'; } catch (e) { /* storage unavailable */ }
   refresh();
+  if (S.save.on) storeRead().then(s => {
+    if (!s || hasWork()) return;
+    try { if (applySession(s)) refresh(); }
+    catch (e) {
+      S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.restoredAt = null; S.scheme = GB.blankScheme(); S.step = 'roster';
+      refresh();
+      dialog('Your saved work could not be reopened', '<p>The copy saved in this browser is damaged. It has not been deleted.</p><div class="row mt">' + btn('Erase it and start fresh', 'eraseDamaged', {}, 'danger') + '</div>');
+    }
+  });
   window.GradeTransfer = { state: S, loadSample };   // for testing in the console
 })();

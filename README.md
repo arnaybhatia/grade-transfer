@@ -13,7 +13,7 @@ Student grades are protected records, so the page is built to keep them on your 
 - It is one file, `index.html`. It works with no internet connection.
 - It has no server, no account, no analytics and no external scripts.
 - A Content Security Policy in the page blocks every network request, so the page cannot send data anywhere even by mistake.
-- The only thing it remembers between visits is your setup (weights, cutoffs, column names). It never stores a student's name, ID or score.
+- Work in progress is saved in the browser's own storage on your computer and nowhere else (see below). You can turn that off.
 
 All data in this repository, including the built-in sample class and the screenshot, is made up.
 
@@ -53,6 +53,19 @@ The download stays locked until every open question is answered. The page stops 
 
 A student whose grade cannot be fully computed is never written to the Canvas file.
 
+## Bad or tampered data
+
+Files are treated as text and numbers, never as instructions:
+
+- **Nothing in a cell is ever run.** A score cell holding `Max(100,score)`, `=1+1` or `=HYPERLINK(...)` is not a number, so it blocks until you fix the file or count it as zero. Excel formulas inside a workbook are ignored; only their saved values are read.
+- **Only finite plain numbers are scores.** `1e999`, `Infinity`, `100%`, `1,000` and `0x64` are all rejected instead of guessed at.
+- **Suspicious numbers need a yes.** A negative score, a score above what its column is out of, negative bonus, or two columns with the same name must each be confirmed before the download unlocks.
+- **Names cannot inject anything.** Student names, section names, column names and file names are always shown as plain text, so HTML or script in them does nothing. Names that start with `=`, `+`, `-` or `@` are flagged, and the results file writes them with a leading apostrophe so a spreadsheet program will not run them. The Canvas file keeps those cells exactly as Canvas exported them.
+- **Formulas you type are limited.** The grade formulas accept only numbers, your parts' short names, `+ - * /` and `max`, `min`, `avg`, `sum`. They are parsed by the page, not executed as code, and are capped in length and nesting.
+- **Setup files are checked** before they are used, and a damaged one is refused.
+- **Odd names are just names.** A column called `constructor` or `__proto__` behaves like any other column.
+- If something still goes wrong, the page says so and locks the download instead of showing a wrong grade.
+
 ## Files it reads
 
 - CSV, TSV and semicolon-separated text, including quoted cells, embedded line breaks and a byte-order mark
@@ -70,6 +83,15 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 - **Bonus sources:** score columns, a points-per-student sheet, or a count of how many times a student appears in a sign-in list (optionally once per event).
 - **Bonus rule:** raise the letter by N steps past a cutoff (`more than` or `at least`), or add points to the percentage with an optional cap.
 - **Letters:** any scale, exact or rounded percentages. A grade exactly on a cutoff gets that letter, and floating-point noise cannot push a grade below a cutoff it actually reached.
+
+## Your work is saved as you go
+
+Grading rarely happens in one sitting, so nothing is lost if the tab closes:
+
+- The files you opened and every answer you gave are saved automatically in the browser's storage on your computer. The toolbar shows when it last saved.
+- Reopen the page in the same browser and it picks up where you stopped, on the same step.
+- Closing or reloading the tab with work open brings up the browser's "Leave site?" prompt first.
+- Saved work never leaves the computer. On a shared computer, click the save status in the toolbar to turn autosave off and erase what is stored, or use **Start over** when you finish.
 
 ## Saving your setup
 
@@ -106,7 +128,16 @@ node test/test_engine.js # run the engine tests
 - `src/app.js`: the interface.
 - `src/style.css`, `src/shell.html`: styles and the page skeleton.
 
-The tests check the engine against an independent spreadsheet-style calculation for every student in the sample class, plus the edge cases listed above.
+The tests check the engine against an independent spreadsheet-style calculation for every student in the sample class, the edge cases listed above, and a set of hostile inputs (formula-like cells, overflowing numbers, injected names, random garbage).
+
+## Design
+
+The interface is deliberately quiet: neutral surfaces, thin borders, near-black primary buttons and one calm teal accent. Colour is kept for status (red needs an answer, amber needs confirming, green is done) and for charts.
+
+- A sidebar lists the seven steps and shows which ones still need you.
+- Light and dark themes are both built in. The **Theme** button switches between Light, Dark and Auto (follow the system).
+- Text and controls are checked for contrast in both themes.
+- It uses the interface font already on the computer (Inter if installed, San Francisco on Apple devices, Segoe UI on Windows), so nothing is downloaded.
 
 ## Limits
 

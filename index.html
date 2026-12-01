@@ -6,196 +6,314 @@
 <!-- No network access at all: the page cannot send data anywhere. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>Grade Transfer</title>
+<script>
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('grade-transfer-theme'); } catch (e) { /* storage unavailable */ }
+  if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+})();
+</script>
 <style>
+/* Grade Transfer interface. Neutral surfaces, thin borders, near-black primary actions and one calm
+   teal accent. Colour is reserved for status and charts. Light and dark themes share every rule
+   below and differ only in these tokens. */
 :root {
   color-scheme: light;
-  --plane: #f9f9f7; --surface: #fcfcfb; --raised: #ffffff;
-  --ink: #0b0b0b; --ink2: #52514e; --muted: #7a7872;
-  --line: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11, 11, 11, 0.10);
-  --accent: #2a78d6; --accent-ink: #ffffff; --accent-soft: #e6f0fc;
-  --series-1: #2a78d6; --series-2: #eb6834;
-  --good: #0ca30c; --good-text: #006300; --warn: #fab219; --warn-text: #7a5200; --crit: #d03b3b; --crit-text: #a52a2a;
-  --good-soft: #e9f6e9; --warn-soft: #fff4d9; --crit-soft: #fbe9e9; --info-soft: #eef1f4;
-  --radius: 10px;
+  --bg: #f6f6f7; --side: #fbfbfc; --panel: #ffffff; --field: #ffffff; --hover: #f4f4f5; --sunken: #f4f4f5;
+  --text: #18181b; --text2: #52525b; --text3: #6b6b73; --text4: #8e8e96;
+  --border: #e4e4e7; --border-strong: #d4d4d8;
+  --primary: #18181b; --primary-fg: #fafafa;
+  --accent: #0d9488; --accent-text: #0f766e; --accent-soft: #f0fdfa; --accent-border: #99f6e4; --ring: rgba(13, 148, 136, 0.22);
+  --danger: #dc2626; --danger-text: #b91c1c; --danger-soft: #fef2f2; --danger-border: #fecaca;
+  --warn: #d97706; --warn-text: #b45309; --warn-soft: #fffbeb; --warn-border: #fde68a;
+  --ok: #16a34a; --ok-text: #15803d; --ok-soft: #f0fdf4; --ok-border: #bbf7d0;
+  --series-1: #0d9488; --series-2: #7c3aed;
+  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
+  --shadow-lg: 0 24px 64px rgba(24, 24, 27, 0.22), 0 2px 8px rgba(24, 24, 27, 0.08);
+  --tip-bg: #18181b; --tip-fg: #fafafa;
+  --font: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --plane: #0d0d0d; --surface: #1a1a19; --raised: #222221;
-    --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
-    --line: #2c2c2a; --axis: #383835; --ring: rgba(255, 255, 255, 0.10);
-    --accent: #3987e5; --accent-ink: #ffffff; --accent-soft: #14283f;
-    --series-1: #3987e5; --series-2: #d95926;
-    --good-text: #4cc94c; --warn-text: #fab219; --crit-text: #f08a8a;
-    --good-soft: #12281a; --warn-soft: #2e2610; --crit-soft: #331818; --info-soft: #1f2327;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #09090b; --side: #0c0c0e; --panel: #18181b; --field: #1f1f23; --hover: #232327; --sunken: #111113;
+  --text: #fafafa; --text2: #d4d4d8; --text3: #a1a1aa; --text4: #71717a;
+  --border: #27272a; --border-strong: #3f3f46;
+  --primary: #fafafa; --primary-fg: #18181b;
+  --accent: #14b8a6; --accent-text: #5eead4; --accent-soft: rgba(20, 184, 166, 0.12); --accent-border: rgba(20, 184, 166, 0.35); --ring: rgba(20, 184, 166, 0.3);
+  --danger: #ef4444; --danger-text: #fca5a5; --danger-soft: rgba(239, 68, 68, 0.1); --danger-border: rgba(239, 68, 68, 0.32);
+  --warn: #f59e0b; --warn-text: #fcd34d; --warn-soft: rgba(245, 158, 11, 0.1); --warn-border: rgba(245, 158, 11, 0.32);
+  --ok: #22c55e; --ok-text: #86efac; --ok-soft: rgba(34, 197, 94, 0.1); --ok-border: rgba(34, 197, 94, 0.3);
+  --series-1: #12a594; --series-2: #8b5cf6;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --tip-bg: #fafafa; --tip-fg: #18181b;
 }
+
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--plane); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { background: var(--bg); color: var(--text); font: 400 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 h1, h2, h3, h4, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
-a { color: var(--accent); }
+b { font-weight: 600; }
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 
-.top { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
-.brand { font-weight: 650; font-size: 17px; white-space: nowrap; }
-.privacy { color: var(--ink2); font-size: 13px; flex: 1; min-width: 200px; display: flex; gap: 6px; align-items: center; }
-.privacy b { color: var(--good-text); font-weight: 600; }
-.top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* ============ frame ============ */
+.app { display: grid; grid-template-columns: 268px minmax(0, 1fr); min-height: 100vh; }
+.side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 20px; background: var(--side); border-right: 1px solid var(--border); padding: 18px 14px 14px; overflow-y: auto; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px; }
+.logo { width: 32px; height: 32px; border-radius: 9px; background: var(--primary); color: var(--primary-fg); display: grid; place-items: center; flex: none; }
+.brand-name { font-weight: 650; font-size: 15px; letter-spacing: -0.01em; line-height: 1.2; }
+.brand-sub { font-size: 12px; color: var(--text3); line-height: 1.3; }
 
-.layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 24px; max-width: 1320px; margin: 0 auto; padding: 20px; }
-nav.steps { position: sticky; top: 76px; align-self: start; display: flex; flex-direction: column; gap: 2px; }
-.step { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; border: 0; background: none; text-align: left; cursor: pointer; width: 100%; }
-.step:hover { background: var(--info-soft); }
-.step[aria-current="step"] { background: var(--accent-soft); font-weight: 600; }
-.step .n { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--axis); display: grid; place-items: center; font-size: 12px; color: var(--ink2); flex: none; background: var(--surface); }
-.step .label { flex: 1; }
-.badge { font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
-.badge.block { background: var(--crit-soft); color: var(--crit-text); }
-.badge.warn { background: var(--warn-soft); color: var(--warn-text); }
-.badge.ok { background: var(--good-soft); color: var(--good-text); }
-@media (max-width: 860px) {
-  .layout { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
-  nav.steps { position: static; flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
-  .step { width: auto; white-space: nowrap; }
+.stepper { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.st { position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 8px 10px; border-radius: 9px; border: 0; background: none; width: 100%; text-align: left; cursor: pointer; color: var(--text2); transition: background-color 0.12s ease; }
+.st:hover { background: var(--hover); }
+.st:not(:last-child)::after { content: ""; position: absolute; left: 21.5px; top: 36px; bottom: -6px; width: 1px; background: var(--border-strong); }
+.st[aria-current="step"] { background: var(--panel); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border); color: var(--text); }
+.st[aria-current="step"]::after { top: 37px; }
+.dot { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--panel); font-size: 12px; font-weight: 600; color: var(--text3); display: grid; place-items: center; flex: none; position: relative; z-index: 1; font-variant-numeric: tabular-nums; }
+.st[aria-current="step"].todo .dot { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+.st.done .dot { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
+.st.bad .dot { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
+.st.warn .dot { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn-text); }
+.st-text { display: flex; flex-direction: column; padding-top: 2px; min-width: 0; }
+.st-name { font-weight: 500; line-height: 1.4; }
+.st[aria-current="step"] .st-name { font-weight: 600; }
+.st-note { font-size: 12px; line-height: 1.35; color: var(--text3); }
+.st.bad .st-note { color: var(--danger-text); } .st.warn .st-note { color: var(--warn-text); }
+
+.side-foot { display: flex; flex-direction: column; gap: 8px; }
+.save { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--panel); font-size: 13px; color: var(--text2); cursor: pointer; text-align: left; }
+.save:hover { background: var(--hover); }
+.save-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.save[data-state="off"] .save-dot { background: var(--text4); } .save[data-state="error"] .save-dot { background: var(--danger); }
+.side-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.privacy { display: flex; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--text3); padding: 6px 4px 0; }
+.privacy b { color: var(--text2); }
+
+.content { min-width: 0; }
+.page-head, main, .page-foot { max-width: 1080px; margin: 0 auto; padding-left: 36px; padding-right: 36px; }
+.page-head { padding-top: 34px; padding-bottom: 22px; display: flex; gap: 20px; justify-content: space-between; align-items: flex-start; }
+.eyebrow { font-size: 12px; font-weight: 600; color: var(--accent-text); letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 6px; }
+.page-head h1 { font-size: 27px; line-height: 1.2; font-weight: 650; letter-spacing: -0.025em; }
+.page-head p { color: var(--text2); font-size: 15px; line-height: 1.5; margin-top: 6px; max-width: 62ch; }
+.ph-side { padding-top: 24px; flex: none; }
+.page-foot { display: flex; justify-content: space-between; gap: 12px; padding-top: 8px; padding-bottom: 56px; }
+
+@media (max-width: 900px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .side { position: static; height: auto; padding: 12px; gap: 10px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .stepper { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+  .st { width: auto; white-space: nowrap; align-items: center; }
+  .st::after { display: none; }
+  .st-note { display: none; }
+  .side-foot { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .save { width: auto; } .side-row { display: flex; } .privacy { flex-basis: 100%; padding-top: 0; }
+  .page-head, main, .page-foot { padding-left: 16px; padding-right: 16px; }
+  .page-head { padding-top: 20px; flex-direction: column; gap: 10px; } .ph-side { padding-top: 0; }
 }
 
-main h2 { font-size: 22px; font-weight: 650; margin-bottom: 4px; }
-main .lead { color: var(--ink2); margin-bottom: 16px; max-width: 70ch; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; }
-.card h3 { font-size: 16px; font-weight: 650; margin-bottom: 8px; }
-.card h4 { font-size: 13px; font-weight: 650; color: var(--ink2); margin: 14px 0 6px; text-transform: none; }
+/* ============ basics ============ */
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
+.card h3 { font-size: 15px; line-height: 1.4; font-weight: 600; letter-spacing: -0.005em; margin-bottom: 10px; }
+.card h4, .dlg-body h4 { font-size: 12.5px; line-height: 1.4; font-weight: 600; color: var(--text2); margin: 18px 0 8px; }
 .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
 .row.mid { align-items: center; }
-.grow { flex: 1; min-width: 180px; }
-.muted { color: var(--ink2); }
-.small { font-size: 13px; }
+.grow { flex: 1; min-width: 160px; }
+.card .row select { max-width: 250px; }
+.card .row > .scroll { align-self: flex-start; }
+.muted { color: var(--text3); }
+.small { font-size: 12.5px; line-height: 1.45; }
 .mt { margin-top: 12px; }
 .right { margin-left: auto; }
 .hidden { display: none !important; }
 
-label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink2); }
-label.f > span { font-weight: 550; }
+label.f { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--text2); }
+label.f > span { line-height: 1.3; }
 input[type="text"], input[type="number"], input:not([type]), select, textarea {
-  background: var(--raised); border: 1px solid var(--axis); border-radius: 7px; padding: 6px 9px; min-height: 34px; color: var(--ink); max-width: 100%;
+  background: var(--field); border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 10px; height: 36px; color: var(--text); max-width: 100%; font-size: 14px; font-weight: 400;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
-input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, .drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input.num { width: 92px; }
-input.short { width: 120px; }
-input.bad, select.bad { border-color: var(--crit); background: var(--crit-soft); }
-.btn { border: 1px solid var(--axis); background: var(--raised); border-radius: 7px; padding: 6px 12px; min-height: 34px; cursor: pointer; white-space: nowrap; }
-.btn:hover { border-color: var(--ink2); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
-.btn.primary:hover { filter: brightness(1.08); }
-.btn.ghost { border-color: transparent; background: none; color: var(--accent); padding: 6px 8px; }
-.btn.danger { color: var(--crit-text); }
-.btn[disabled] { opacity: 0.5; cursor: not-allowed; }
-.btn.big { padding: 10px 18px; font-size: 16px; }
+textarea { height: auto; padding: 10px; }
+input::placeholder, textarea::placeholder { color: var(--text4); }
+input:hover, select:hover { border-color: var(--text4); }
+select { -webkit-appearance: none; appearance: none; padding-right: 30px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5 9 4.5' fill='none' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+button:focus-visible, .drop:focus-visible, summary:focus-visible, label.btn:focus-within { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+input.num { width: 88px; font-variant-numeric: tabular-nums; }
+input.short { width: 116px; }
+input.bad, select.bad { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; vertical-align: -3px; cursor: pointer; }
 
-.drop { border: 2px dashed var(--axis); border-radius: var(--radius); padding: 22px; text-align: center; cursor: pointer; background: var(--raised); display: block; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); border-radius: 8px; cursor: pointer; white-space: nowrap;
+  font-weight: 500; font-size: 14px; box-shadow: var(--shadow-sm); transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }
+.btn:hover { background: var(--hover); }
+.btn:active { opacity: 0.75; }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+.btn.primary:hover { background: var(--primary); opacity: 0.88; }
+.btn.ghost { border-color: transparent; background: transparent; box-shadow: none; color: var(--accent-text); padding: 0 8px; }
+.btn.ghost:hover { background: var(--hover); }
+.btn.danger { color: var(--danger-text); }
+.btn.danger:hover { background: var(--danger-soft); border-color: var(--danger-border); }
+.btn[disabled] { opacity: 0.4; cursor: not-allowed; }
+.btn.big { height: 44px; padding: 0 20px; font-size: 15px; border-radius: 10px; }
+.btn.sm { height: 30px; padding: 0 10px; font-size: 12.5px; border-radius: 7px; }
+@media (pointer: coarse) { .btn, input[type="text"], input[type="number"], input:not([type]), select { height: 44px; } .btn.sm { height: 38px; } }
+
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; font-size: 12.5px; font-weight: 500; border: 1px solid var(--border); background: var(--panel); color: var(--text2); white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok-text); }
+.pill.bad { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
+.pill.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn-text); }
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+.drop { border: 1.5px dashed var(--border-strong); border-radius: 12px; padding: 30px 20px; text-align: center; cursor: pointer; background: var(--sunken); display: block; transition: background-color 0.12s ease, border-color 0.12s ease; }
 .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
-.drop b { display: block; font-size: 16px; margin-bottom: 2px; }
+.drop .up { width: 40px; height: 40px; border-radius: 50%; background: var(--panel); border: 1px solid var(--border); display: grid; place-items: center; margin: 0 auto 10px; color: var(--text2); box-shadow: var(--shadow-sm); }
+.drop b { display: block; font-size: 15px; margin-bottom: 2px; }
+.drop .muted { font-size: 13px; }
 .drop input { display: none; }
 
-.issue { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 4px 10px; border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--line); }
-.issue .ico { font-size: 18px; line-height: 1.3; }
-.issue .kind { font-size: 12px; font-weight: 650; letter-spacing: 0.02em; }
-.issue .title { font-weight: 600; }
-.issue .detail { color: var(--ink2); font-size: 14px; }
-.issue .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.issue.block { background: var(--crit-soft); border-color: transparent; } .issue.block .kind { color: var(--crit-text); }
-.issue.warn { background: var(--warn-soft); border-color: transparent; } .issue.warn .kind { color: var(--warn-text); }
-.issue.info { background: var(--info-soft); border-color: transparent; } .issue.info .kind { color: var(--ink2); }
-.issue.good { background: var(--good-soft); border-color: transparent; } .issue.good .kind { color: var(--good-text); }
+/* ============ questions and notes ============ */
+.sym { flex: none; display: block; }
+.sym.red { fill: var(--danger); } .sym.orange { fill: var(--warn); } .sym.gray { fill: var(--text4); } .sym.green { fill: var(--ok); }
+.sym .g { fill: #fff; } .sym .s { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.issue { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 12px; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; background: var(--panel); }
+.issue .ico { padding-top: 1px; }
+.issue .kind { font-size: 12px; line-height: 1.4; font-weight: 600; color: var(--text3); }
+.issue .title { font-weight: 600; font-size: 14px; line-height: 1.45; }
+.issue .detail { color: var(--text2); font-size: 13px; line-height: 1.5; margin-top: 1px; }
+.issue .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.issue.block { background: var(--danger-soft); border-color: var(--danger-border); } .issue.block .kind { color: var(--danger-text); }
+.issue.warn { background: var(--warn-soft); border-color: var(--warn-border); } .issue.warn .kind { color: var(--warn-text); }
+.issue.info { background: var(--sunken); }
+.issue.good { background: var(--ok-soft); border-color: var(--ok-border); } .issue.good .kind { color: var(--ok-text); }
 
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--info-soft); border-radius: 99px; padding: 3px 10px; font-size: 13px; }
-.chip.lost { background: var(--crit-soft); color: var(--crit-text); }
-.chip button { border: 0; background: none; cursor: pointer; padding: 0 2px; color: var(--ink2); font-size: 15px; line-height: 1; }
-.chip input { width: 58px; min-height: 24px; padding: 1px 5px; font-size: 13px; }
-.picker { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 8px; background: var(--raised); }
-.picker .list { max-height: 260px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px 12px; margin-top: 8px; }
-.picker label { display: flex; gap: 6px; align-items: center; font-size: 14px; padding: 2px 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--sunken); border: 1px solid var(--border); border-radius: 8px; padding: 3px 4px 3px 10px; font-size: 13px; line-height: 1.4; }
+.chip.lost { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
+.chip button { border: 0; background: none; cursor: pointer; padding: 0; color: var(--text3); font-size: 15px; line-height: 1; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; }
+.chip button:hover { background: var(--border); color: var(--text); }
+.chip input { width: 56px; height: 24px; padding: 0 6px; font-size: 12.5px; border-radius: 6px; }
+.picker { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; background: var(--sunken); }
+.picker .list { max-height: 260px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 2px 12px; margin-top: 10px; }
+.picker label { display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 4px 0; }
 .picker label .muted { font-size: 12px; }
 
-table { border-collapse: collapse; width: 100%; font-size: 14px; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { font-size: 12px; font-weight: 650; color: var(--ink2); white-space: nowrap; position: sticky; top: 0; background: var(--surface); }
-td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.scroll { overflow: auto; max-width: 100%; }
-.scroll.tall { max-height: 560px; border: 1px solid var(--line); border-radius: 8px; }
-tr.click { cursor: pointer; } tr.click:hover td { background: var(--info-soft); }
-tr.out td { color: var(--muted); }
-th button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
-.tag { display: inline-block; font-size: 12px; border-radius: 5px; padding: 0 6px; margin: 1px 4px 1px 0; background: var(--info-soft); color: var(--ink2); white-space: nowrap; }
-.tag.up { background: var(--good-soft); color: var(--good-text); }
-.tag.near { background: var(--warn-soft); color: var(--warn-text); }
-.tag.bad { background: var(--crit-soft); color: var(--crit-text); }
-pre.preview { background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; font: 12.5px/1.5 ui-monospace, Consolas, monospace; max-height: 220px; }
+/* how the weights add up */
+.wbar { display: flex; gap: 2px; height: 32px; margin: 4px 0 2px; }
+.wseg { container-type: inline-size; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 6px; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text); font-size: 12.5px; white-space: nowrap; }
+.wseg span { font-weight: 500; }
+.wseg.empty { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--border) 5px 6px); border: 1px dashed var(--border-strong); color: var(--text3); }
+@container (max-width: 78px) { .wseg span { display: none; } }
+@container (max-width: 44px) { .wseg b { display: none; } }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
-.tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
-.tile .k { font-size: 13px; color: var(--ink2); }
-.tile .v { font-size: 26px; font-weight: 650; line-height: 1.2; }
-.tile .s { font-size: 12px; color: var(--muted); }
-.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 14px; }
+/* ============ tables ============ */
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+th { font-size: 12px; font-weight: 500; color: var(--text3); white-space: nowrap; position: sticky; top: 0; background: var(--panel); z-index: 1; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.name { white-space: nowrap; }
+.scroll { overflow: auto; max-width: 100%; }
+.scroll.tall { max-height: 560px; border: 1px solid var(--border); border-radius: 10px; }
+tr.click { cursor: pointer; } tr.click:hover td { background: var(--hover); }
+tr.out td { color: var(--text3); }
+th button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
+th button:hover { color: var(--text); }
+.tag { display: inline-block; font-size: 12px; line-height: 1.5; font-weight: 500; border-radius: 6px; padding: 1px 7px; margin: 1px 4px 1px 0; background: var(--sunken); border: 1px solid var(--border); color: var(--text2); white-space: nowrap; }
+.tag.up { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok-text); }
+.tag.near { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn-text); }
+.tag.bad { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
+
+/* ============ review ============ */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow-sm); }
+.tile .k { font-size: 12.5px; font-weight: 500; color: var(--text3); }
+.tile .v { font-size: 26px; line-height: 1.25; font-weight: 650; letter-spacing: -0.025em; margin-top: 2px; }
+.tile .s { font-size: 12px; color: var(--text3); }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.charts .card { margin-bottom: 0; }
 .chart.wide { grid-column: 1 / -1; }
 @media (max-width: 560px) { .charts { grid-template-columns: minmax(0, 1fr); } }
 .chart h3 { margin-bottom: 0; }
-.chart .sub { color: var(--ink2); font-size: 13px; margin-bottom: 6px; }
+.chart .sub { color: var(--text3); font-size: 13px; margin-bottom: 10px; }
 .chart svg { display: block; width: 100%; height: auto; }
 .chart .plotwrap { overflow-x: auto; }
 .chart .plotwrap svg { min-width: 380px; }
 .chart.wide .plotwrap svg { min-width: 640px; }
-td.name { white-space: nowrap; }
-.legend { display: flex; gap: 16px; font-size: 13px; color: var(--ink2); margin: 2px 0 4px; flex-wrap: wrap; }
-.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
-svg text { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--muted); }
-svg text.band { fill: var(--ink2); font-weight: 600; }
-svg text.val { fill: var(--ink); font-weight: 600; }
-svg .grid { stroke: var(--line); stroke-width: 1; }
-svg .base { stroke: var(--axis); stroke-width: 1; }
-svg .cut { stroke: var(--axis); stroke-width: 1; }
+.legend { display: flex; gap: 16px; font-size: 12.5px; color: var(--text2); margin: 2px 0 6px; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+svg text { font: 11px var(--font); fill: var(--text3); }
+svg text.band { fill: var(--text2); font-weight: 600; }
+svg text.val { fill: var(--text); font-weight: 600; }
+svg .grid { stroke: var(--border); stroke-width: 1; }
+svg .base { stroke: var(--border-strong); stroke-width: 1; }
+svg .cut { stroke: var(--border-strong); stroke-width: 1; }
 svg .s1 { fill: var(--series-1); } svg .s2 { fill: var(--series-2); }
 svg .s1l { stroke: var(--series-1); stroke-width: 2; stroke-linecap: round; }
-svg .mark { stroke: var(--ink); stroke-width: 1.5; }
-svg .hit { fill: transparent; } svg .hit:hover { fill: var(--ring); }
-svg .surface { fill: var(--surface); } svg .ink { fill: var(--ink); }
-details.nums { margin-top: 8px; font-size: 13px; } details.nums summary { cursor: pointer; color: var(--accent); }
-#tip { position: fixed; z-index: 50; pointer-events: none; background: var(--ink); color: var(--plane); border-radius: 6px; padding: 5px 8px; font-size: 12.5px; max-width: 260px; white-space: pre-line; display: none; }
+svg .mark { stroke: var(--text); stroke-width: 1.5; }
+svg .hit { fill: transparent; } svg .hit:hover { fill: var(--hover); fill-opacity: 0.6; }
+svg .surface { fill: var(--panel); } svg .ink { fill: var(--text); }
+details.nums { margin-top: 10px; font-size: 13px; }
+details.nums summary { cursor: pointer; color: var(--accent-text); font-weight: 500; border-radius: 6px; width: fit-content; }
+details.nums table { font-size: 13px; margin-top: 6px; }
+details.card.nums { margin-top: 0; }
+#tip { position: fixed; z-index: 50; pointer-events: none; background: var(--tip-bg); color: var(--tip-fg); border-radius: 8px; padding: 6px 10px; font-size: 12px; line-height: 1.45; max-width: 260px; white-space: pre-line; display: none; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22); }
 
-dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 0; width: min(760px, 94vw); max-height: 88vh; }
-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-.dlg-head { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); }
-.dlg-head h3 { font-size: 17px; flex: 1; }
-.dlg-body { padding: 16px 18px; overflow: auto; }
-textarea.paste { width: 100%; height: 220px; font: 13px/1.4 ui-monospace, Consolas, monospace; }
-.welcome { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-.welcome button { text-align: left; padding: 14px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--raised); cursor: pointer; }
-.welcome button:hover { border-color: var(--accent); }
-.welcome b { display: block; margin-bottom: 2px; }
-.welcome span { color: var(--ink2); font-size: 13px; }
-.sentence { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; line-height: 2.2; }
-.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px; font-size: 14px; }
-.kv dt { color: var(--ink2); } .kv dd { margin: 0; }
-.bar-total { font-weight: 600; }
-ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; }
+/* ============ dialogs ============ */
+dialog { border: 1px solid var(--border); border-radius: 14px; background: var(--panel); color: var(--text); padding: 0; width: min(760px, 94vw); max-height: 88vh; box-shadow: var(--shadow-lg); }
+dialog::backdrop { background: rgba(9, 9, 11, 0.5); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); }
+.dlg-head { display: flex; align-items: center; gap: 12px; padding: 14px 14px 14px 20px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); z-index: 2; }
+.dlg-head h3 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; flex: 1; }
+.dlg-body { padding: 18px 20px 20px; overflow: auto; }
+.dlg-body ul { margin: 0; padding-left: 20px; } .dlg-body li { padding: 3px 0; }
+textarea.paste { width: 100%; height: 220px; font: 13px/1.45 var(--mono); }
+.welcome { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.welcome button { text-align: left; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); cursor: pointer; width: 100%; height: 100%; box-shadow: var(--shadow-sm); transition: border-color 0.12s ease, background-color 0.12s ease; }
+.welcome button:hover { border-color: var(--accent); background: var(--accent-soft); }
+.welcome b { display: block; margin-bottom: 3px; font-size: 14px; }
+.welcome b::after { content: " \2192"; color: var(--text4); font-weight: 400; }
+.welcome span { color: var(--text3); font-size: 13px; line-height: 1.45; display: block; }
+.sentence { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; line-height: 1.6; margin-bottom: 10px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 24px; font-size: 14px; margin: 0; }
+.kv dt { color: var(--text3); } .kv dd { margin: 0; }
+.bar-total { font-weight: 600; font-size: 14px; }
+ol.how { margin: 6px 0 0; padding-left: 20px; color: var(--text2); } ol.how li { margin-bottom: 6px; }
+ol.how b { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
 </style>
 </head>
 <body>
-<header class="top">
-  <div class="brand">Grade Transfer</div>
-  <div class="privacy"><span aria-hidden="true">&#128274;</span><span><b>Works offline.</b> Files you open stay on this computer. This page cannot send anything anywhere.</span></div>
-  <div class="top-actions">
-    <button class="btn" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student data.">Save setup</button>
-    <label class="btn" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
-    <button class="btn" data-act="startOver">Start over</button>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M4 7h9.5M10.5 3.8L13.7 7l-3.2 3.2M16 13H6.5M9.5 9.8L6.3 13l3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <div><div class="brand-name">Grade Transfer</div><div class="brand-sub">Gradescope to Canvas</div></div>
+    </div>
+    <nav class="stepper" id="nav" aria-label="Steps"></nav>
+    <div class="side-foot">
+      <button class="save" id="saveStatus" data-act="saveInfo" title="Your work is saved in this browser as you go"><span class="save-dot"></span><span id="saveText">Autosave on</span></button>
+      <div class="side-row">
+        <button class="btn sm" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student data.">Save setup</button>
+        <label class="btn sm" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
+      </div>
+      <div class="side-row">
+        <button class="btn sm" data-act="theme" id="themeBtn" title="Switch between light, dark and your system setting">Theme</button>
+        <button class="btn sm" data-act="startOver">Start over</button>
+      </div>
+      <p class="privacy"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true" style="flex:none;margin-top:1px"><path fill="currentColor" fill-rule="evenodd" d="M6 8.5V6.6a4 4 0 018 0v1.9h.4c.9 0 1.6.7 1.6 1.6v6.3c0 .9-.7 1.6-1.6 1.6H5.6c-.9 0-1.6-.7-1.6-1.6v-6.3c0-.9.7-1.6 1.6-1.6H6zm1.9 0h4.2V6.6a2.1 2.1 0 00-4.2 0v1.9z"/></svg><span><b>Works offline.</b> Your files never leave this computer.</span></p>
+    </div>
+  </aside>
+  <div class="content">
+    <header class="page-head" id="head"></header>
+    <main id="main"></main>
+    <footer class="page-foot" id="foot"></footer>
   </div>
-</header>
-<div class="layout">
-  <nav class="steps" id="nav" aria-label="Steps"></nav>
-  <main id="main"></main>
 </div>
 <dialog id="dlg"></dialog>
 <div id="tip" role="tooltip"></div>
@@ -205,6 +323,13 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   'use strict';
   const GB = {};
   const EPS = 1e-9;
+  /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
+  const dict = () => Object.create(null);
+  /** Text a spreadsheet program would run as a formula if the cell were opened there. */
+  const FORMULA_LIKE = /^[=+\-@\t\r]/;
+  GB.looksLikeFormula = v => typeof v === 'string' && FORMULA_LIKE.test(v) && !(GB.num(v) != null && !isNaN(GB.num(v)));
+  /** Make a cell safe to open in a spreadsheet program: formula-like text gets a leading apostrophe. */
+  GB.safeCell = v => (GB.looksLikeFormula(v) ? "'" + v : v);
 
   /* ================= delimited text ================= */
 
@@ -264,7 +389,8 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     const t = String(s).trim();
     if (t === '') return null;
     if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t)) return NaN;
-    return Number(t);
+    const v = Number(t);
+    return isFinite(v) ? v : NaN;          // "1e999" overflows to Infinity: that is not a score
   };
 
   GB.normName = function (s) {
@@ -301,14 +427,15 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   }
   GB.colLetter = colLetter;
 
-  function dedupe(names) {
-    const seen = {};
+  function dedupe(names, dupes) {
+    const seen = new Map();
     return names.map(n => {
-      if (!(n in seen)) { seen[n] = 1; return n; }
-      seen[n]++;
-      let c = n + ' (' + seen[n] + ')';
-      while (c in seen) { seen[n]++; c = n + ' (' + seen[n] + ')'; }
-      seen[c] = 1;
+      if (!seen.has(n)) { seen.set(n, 1); return n; }
+      if (dupes && dupes.indexOf(n) < 0) dupes.push(n);
+      seen.set(n, seen.get(n) + 1);
+      let c = n + ' (' + seen.get(n) + ')';
+      while (seen.has(c)) { seen.set(n, seen.get(n) + 1); c = n + ' (' + seen.get(n) + ')'; }
+      seen.set(c, 1);
       return c;
     });
   }
@@ -334,20 +461,23 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     let h = headerRow == null ? GB.guessHeaderRow(rows) : headerRow;
     if (h > rows.length) h = 1;
     let headers, rawHeaders, start;
+    const dupHeaders = [];
     if (h === 0) {
       headers = Array.from({ length: width }, (_, i) => 'Column ' + colLetter(i));
       rawHeaders = headers.slice(); start = 0;
     } else {
       rawHeaders = rows[h - 1].slice();
-      headers = dedupe(rawHeaders.map((s, i) => s.trim() || 'Column ' + colLetter(i)));
+      headers = dedupe(rawHeaders.map((s, i) => s.trim() || 'Column ' + colLetter(i)), dupHeaders);
       start = h;
     }
     const body = [], rowNos = [];
     for (let r = start; r < rows.length; r++) if (rows[r].some(c => c.trim() !== '')) { body.push(rows[r]); rowNos.push(r + 1); }
-    return { headers, rawHeaders, body, rowNos, width, headerRow: h, preview: rows.slice(0, 6) };
+    return { headers, rawHeaders, body, rowNos, width, headerRow: h, dupHeaders, preview: rows.slice(0, 6) };
   };
 
-  const READONLY_RE = /\b(current|final|unposted)\b.*\b(score|points|grade)\b|\boverride (score|grade|status)\b/i;
+  // Canvas's own totals. The words must be adjacent ("Final Score"), so an assignment the instructor
+  // named "Final course grade" is still an ordinary, writable column.
+  const READONLY_RE = /\b(current|final) (score|points|grade)\b|\boverride (score|grade|status)\b/i;
 
   /** Understand a Canvas gradebook export. */
   GB.analyzeCanvas = function (t) {
@@ -382,6 +512,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       if (!name && idFields.every(f => !ids[f])) continue;
       students.push({
         i: students.length, r, rowNo: t.rowNos[r], name, ids,
+        formulaLike: [name].concat(idFields.map(f => ids[f]), cols.section >= 0 ? [row[cols.section].trim()] : []).some(GB.looksLikeFormula),
         section: cols.section >= 0 ? row[cols.section].trim() : '',
         isTest: GB.normName(name) === 'student test'
       });
@@ -444,7 +575,9 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       }
       col.score = col.nNum > 0 && !col.identity && !col.meta;
     });
-    return { cols, byHeader: Object.fromEntries(cols.map(c => [c.header, c])) };
+    const byHeader = dict();
+    cols.forEach(c => { byHeader[c.header] = c; });
+    return { cols, byHeader };
   };
 
   /* ================= matching students ================= */
@@ -545,7 +678,9 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   GB.parseFormula = function (src) {
     const toks = [];
     const s = String(src == null ? '' : src);
-    let i = 0;
+    if (s.length > 500) throw new Error('The formula is too long (500 characters at most)');
+    let i = 0, depth = 0;
+    const deeper = () => { if (++depth > 60) throw new Error('The formula is nested too deeply'); };
     while (i < s.length) {
       const ch = s[i];
       if (/\s/.test(ch)) { i++; continue; }
@@ -570,9 +705,13 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       return a;
     }
     function unary() {
-      if (peek() && peek().t === '-') { next(); return { t: 'neg', a: unary() }; }
-      if (peek() && peek().t === '+') { next(); return unary(); }
-      return primary();
+      deeper();
+      let r;
+      if (peek() && peek().t === '-') { next(); r = { t: 'neg', a: unary() }; }
+      else if (peek() && peek().t === '+') { next(); r = unary(); }
+      else r = primary();
+      depth--;
+      return r;
     }
     function primary() {
       const k = next();
@@ -720,11 +859,12 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     if (!roster.students.length) add('block', 'roster', 'no-students', 'The Canvas export has no students in it', '');
 
     const active = roster.students.filter(s => !st.excluded[s.i]);
-    const slotById = Object.fromEntries(sc.slots.map(s => [s.id, s]));
+    const slotById = dict();
+    sc.slots.forEach(s => { slotById[s.id] = s; });
     const comps = sc.components;
 
     /* ---- which sheets are used, and how ---- */
-    const usedGraded = {}, usedBonus = {}, usedCount = {};
+    const usedGraded = dict(), usedBonus = dict(), usedCount = dict();
     comps.forEach(c => { if (c.type === 'columns' && c.slot) usedGraded[c.slot] = true; });
     sc.bonus.items.forEach(b => { if (b.slot) { usedBonus[b.slot] = true; if (b.type === 'count') usedCount[b.slot] = true; } });
 
@@ -765,13 +905,13 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     });
 
     /* ---- cell access with duplicate policy ---- */
-    const colCache = {};
+    const colCache = dict();
     function colIndex(slotId, header) {
       const k = slotId + '\u0000' + header;
       if (!(k in colCache)) colCache[k] = st.files[slotId] ? st.files[slotId].table.headers.indexOf(header) : -1;
       return colCache[k];
     }
-    const badCells = {}; // slot|header -> [{row, value}]
+    const badCells = dict(); // slot|header -> [{row, value}]
     /** -> undefined (student has no row), null (blank), number, or NaN (unreadable cell) */
     function cell(slotId, sIdx, header) {
       const lk = out.links[slotId];
@@ -799,15 +939,15 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     }
 
     /* ---- validate components ---- */
-    const idSeen = {};
-    const compInfo = {};
+    const idSeen = dict();
+    const compInfo = dict();
     let compsOk = true;
     if (!comps.length) { add('block', 'formula', 'nocomps', 'Describe how the course grade is built', 'Add at least one graded part, such as Homework or Final exam.'); compsOk = false; }
     comps.forEach((c, n) => {
       const where = { comp: n };
       const label = c.name || c.id || 'Part ' + (n + 1);
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.id || '')) { add('block', 'formula', 'badid:' + n, '"' + label + '" needs a short name', 'Letters, digits and underscores only, starting with a letter, for example HW or FINAL.', where); compsOk = false; }
-      else if (FUNCS[c.id.toLowerCase()]) { add('block', 'formula', 'badid:' + n, 'The short name "' + c.id + '" is reserved', 'max, min, avg and sum are formula words. Pick another short name.', where); compsOk = false; }
+      else if (FUNCS[c.id.toLowerCase()] === 1 || /^(__proto__|constructor|prototype)$/.test(c.id)) { add('block', 'formula', 'badid:' + n, 'The short name "' + c.id + '" is reserved', 'max, min, avg and sum are formula words. Pick another short name.', where); compsOk = false; }
       else if (idSeen[c.id]) { add('block', 'formula', 'dupid:' + n, 'Two parts share the short name "' + c.id + '"', 'Each part needs its own short name.', where); compsOk = false; }
       idSeen[c.id] = true;
       const w = Number(c.weight);
@@ -827,6 +967,9 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
             'Missing: ' + lost.slice(0, 6).join(', ') + (lost.length > 6 ? ', ...' : '') + '. Pick the columns again.', where);
           info.ok = false; compsOk = false; return;
         }
+        const twice = c.cols.map(col => col.h.replace(/ \(\d+\)$/, '')).filter(h => (f.table.dupHeaders || []).indexOf(h) >= 0);
+        if (twice.length) add('warn', 'formula', 'dupcol:' + c.id + ':' + twice[0], '"' + slotById[c.slot].label + '" has more than one column named "' + twice[0] + '"',
+          'The first is kept as "' + twice[0] + '" and later ones are numbered. Check that "' + label + '" uses the right one, then confirm.', where);
         let noMax = [], varies = [];
         info.cols = c.cols.map(col => {
           const a = f.an.byHeader[col.h];
@@ -853,7 +996,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     /* ---- order formulas so each is computed after what it needs ---- */
     const order = [];
     if (compsOk) {
-      const state = {};
+      const state = dict();
       const visit = (id, trail) => {
         if (state[id] === 2) return true;
         if (state[id] === 1) {
@@ -887,7 +1030,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     const scale = sc.scale;
     let scaleOk = scale.length >= 2;
     if (!scaleOk) add('block', 'scale', 'scale-short', 'The letter scale needs at least two letters', '');
-    const lseen = {};
+    const lseen = dict();
     scale.forEach((row, i) => {
       const m = Number(row.min);
       if (!String(row.letter || '').trim()) { add('block', 'scale', 'scale-letter:' + i, 'Row ' + (i + 1) + ' of the letter scale has no letter', ''); scaleOk = false; }
@@ -940,23 +1083,26 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     /* ---- per student ---- */
     const lowest = scale.length - 1;
     let bumpLowestAffected = 0;
-    const overMax = {}, blanks = {};
+    const blanks = dict(), negCells = dict(), overCells = dict(), bonusNeg = dict(), bonusOver = dict();
     roster.students.forEach(s => {
       const res = { i: s.i, name: s.name, section: s.section, ids: s.ids, isTest: s.isTest, excluded: !!st.excluded[s.i],
-        comps: {}, percent: null, letterIdx: null, letter: '', bonus: { total: null, items: {} }, bonusPct: 0,
+        comps: dict(), percent: null, letterIdx: null, letter: '', bonus: { total: null, items: dict() }, bonusPct: 0,
         finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, qualifies: false, near: null, notes: [] };
       out.students.push(res);
       if (res.excluded) return;
 
       /* graded parts */
-      const env = {};
+      const env = dict();
       if (compsOk) {
         for (const id of order) {
           const c = comps.find(x => x.id === id), info = compInfo[id];
           const r = res.comps[id] = { value: null, points: null, denom: null, detail: [], dropped: [], note: '' };
           if (c.type === 'formula') {
             try { r.value = GB.evalFormula(info.ast, env); }
-            catch (e) { r.value = null; r.note = e.message; add('block', 'formula', 'feval:' + id, 'The formula "' + (c.name || id) + '" divides by zero for at least one student', 'First seen for ' + s.name + '.'); }
+            catch (e) {
+              r.value = null; r.note = e.message;
+              if (!issues.some(x => x.key === 'feval:' + id)) add('block', 'formula', 'feval:' + id, 'The formula "' + (c.name || id) + '" divides by zero for at least one student', 'First seen for ' + s.name + '.');
+            }
             if (r.value != null && !isFinite(r.value)) r.value = null;
           } else if (info.ok) {
             const slot = slotById[c.slot];
@@ -967,6 +1113,8 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
               if (v === undefined) { noRow = true; v = slot.missingPolicy === 'zero' ? 0 : null; }
               else if (v === null) { v = 0; blank = true; (blanks[id] = blanks[id] || new Set()).add(s.i); }
               else if (isNaN(v)) { unreadable = true; v = null; }
+              else if (v < 0) (negCells[id] = negCells[id] || new Set()).add(s.i);
+              else if (col.max != null && isFinite(col.max) && v > col.max + EPS) (overCells[id] = overCells[id] || new Set()).add(s.i);
               return { h: col.h, v, max: col.max, blank };
             });
             r.detail = items;
@@ -981,7 +1129,6 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
               r.points = kept.reduce((a, it) => a + it.v, 0);
               r.denom = info.customDenom != null && info.drop === 0 ? info.customDenom : kept.reduce((a, it) => a + it.max, 0);
               r.value = r.points / r.denom;
-              if (r.value > 1 + EPS) (overMax[id] = overMax[id] || []).push(s.i);
             }
           }
           env[id] = r.value;
@@ -1003,9 +1150,19 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
         sc.bonus.items.forEach(b => {
           let v = 0;
           if (b.type === 'columns') {
-            for (const h of b.cols) { const x = cell(b.slot, s.i, h); if (x != null && isNaN(x)) { known = false; } else if (x != null) v += x; }
+            for (const h of b.cols) {
+              const x = cell(b.slot, s.i, h);
+              if (x != null && isNaN(x)) { known = false; continue; }
+              if (x == null) continue;
+              v += x;
+              const a = st.files[b.slot].an.byHeader[h];
+              if (x < 0) (bonusNeg[b.id] = bonusNeg[b.id] || new Set()).add(s.i);
+              else if (a && a.max != null && x > a.max + EPS) (bonusOver[b.id] = bonusOver[b.id] || new Set()).add(s.i);
+            }
           } else if (b.type === 'lookup') {
-            const x = cell(b.slot, s.i, b.valueHeader); if (x != null && isNaN(x)) known = false; else if (x != null) v = x;
+            const x = cell(b.slot, s.i, b.valueHeader);
+            if (x != null && isNaN(x)) known = false;
+            else if (x != null) { v = x; if (x < 0) (bonusNeg[b.id] = bonusNeg[b.id] || new Set()).add(s.i); }
           } else {
             const lk = out.links[b.slot], rows = lk ? lk.rowsByStudent.get(s.i) : null;
             if (rows) {
@@ -1060,13 +1217,30 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       const acked = sc.acks && sc.acks['bad:' + slotId + ':' + header];
       add(acked ? 'info' : 'block', 'files', 'bad:' + slotId + ':' + header,
         list.length + ' cell(s) in "' + header + '" are not numbers' + (acked ? ' and are counted as zero' : ''),
-        'In "' + slotById[slotId].label + '", for example row ' + list[0].row + ' contains "' + list[0].value + '". Fix the file, or count those cells as zero.',
+        'In "' + slotById[slotId].label + '", for example row ' + list[0].row + ' contains "' + String(list[0].value).slice(0, 60) + '". Cell contents are never run as formulas. Fix the file, or count those cells as zero.',
         { slot: slotId, header, ackable: !acked });
     });
-    Object.keys(overMax).forEach(id => {
-      const c = comps.find(x => x.id === id);
-      add('info', 'formula', 'over:' + id, overMax[id].length + ' student(s) scored above 100% on "' + (c.name || id) + '"', 'Extra credit is kept as is.', { students: overMax[id] });
+    const compAt = id => comps.findIndex(x => x.id === id);
+    Object.keys(negCells).forEach(id => {
+      const n = compAt(id), c = comps[n];
+      add('warn', 'formula', 'neg:' + id + ':' + negCells[id].size, negCells[id].size + ' student(s) have a negative score in "' + (c.name || id) + '"',
+        'A negative score lowers the grade. Confirm that it is intended, or fix the file.', { comp: n, students: Array.from(negCells[id]) });
     });
+    Object.keys(overCells).forEach(id => {
+      const n = compAt(id), c = comps[n];
+      add('warn', 'formula', 'overcell:' + id + ':' + overCells[id].size, overCells[id].size + ' student(s) have a score above the maximum in "' + (c.name || id) + '"',
+        'A score is higher than what its column is out of. Confirm that this is extra credit, or fix the file.', { comp: n, students: Array.from(overCells[id]) });
+    });
+    sc.bonus.items.forEach((b, n) => {
+      if (bonusNeg[b.id]) add('warn', 'bonus', 'bneg:' + b.id + ':' + bonusNeg[b.id].size, bonusNeg[b.id].size + ' student(s) have negative bonus points in "' + (b.name || b.id) + '"',
+        'Negative bonus takes points away. Confirm that it is intended, or fix the file.', { bonus: n, students: Array.from(bonusNeg[b.id]) });
+      if (bonusOver[b.id]) add('warn', 'bonus', 'bover:' + b.id + ':' + bonusOver[b.id].size, bonusOver[b.id].size + ' student(s) have more bonus than a column allows in "' + (b.name || b.id) + '"',
+        'A value is higher than what its column is out of. Confirm that it is intended, or fix the file.', { bonus: n, students: Array.from(bonusOver[b.id]) });
+    });
+    const odd = roster.students.filter(x => x.formulaLike && !st.excluded[x.i]);
+    if (odd.length) add('warn', 'roster', 'formula-text:' + odd.length, odd.length + ' student(s) have a name, ID or section that starts with =, +, - or @',
+      'This page treats it as plain text and never runs it. A spreadsheet program could read it as a formula, so the results file writes those cells with a leading apostrophe. The Canvas file keeps them exactly as Canvas wrote them. Confirm to continue.',
+      { students: odd.map(x => x.i) });
     if (bumpLowestAffected) add('block', 'bonus', 'bump-lowest', bumpLowestAffected + ' student(s) have the lowest letter (' + scale[lowest].letter + ') and enough bonus to move up',
       'Should the bonus lift a ' + scale[lowest].letter + ' to ' + scale[Math.max(0, lowest - (Number(rule.steps) || 1))].letter + '? Answer yes or no.', { question: 'bump-lowest' });
     const tests = active.filter(s => s.isTest);
@@ -1075,7 +1249,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     /* ---- export mapping ---- */
     const ex = sc.export.filter(e => e.kind && e.kind !== 'none');
     if (!ex.length) add('block', 'export', 'noexport', 'Choose what goes into which Canvas column', 'Nothing is mapped yet.');
-    const tseen = {};
+    const tseen = dict();
     sc.export.forEach((e, n) => {
       if (!e.kind || e.kind === 'none') return;
       const label = e.name || 'Column ' + (n + 1);
@@ -1104,7 +1278,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     out.stats = {
       percent: GB.stats(graded.map(r => r.percent)), finalPercent: GB.stats(graded.map(r => r.finalPercent)),
       bonus: GB.stats(graded.map(r => r.bonus.total)),
-      comps: Object.fromEntries(comps.map(c => [c.id, GB.stats(graded.map(r => r.comps[c.id] ? r.comps[c.id].value : null))])),
+      comps: comps.reduce((o, c) => { o[c.id] = GB.stats(graded.map(r => (r.comps[c.id] ? r.comps[c.id].value : null))); return o; }, dict()),
       graded: graded.length, excluded: out.students.filter(r => r.excluded).length,
       bumped: graded.filter(r => r.bumped).length, qualifies: graded.filter(r => r.qualifies).length,
       near: graded.filter(r => r.near).length
@@ -1141,7 +1315,9 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   GB.buildCanvasCSV = function (st, res) {
     const t = st.rosterTable, an = st.roster, sc = st.scheme;
     const idCols = ['student', 'id', 'sisUserId', 'sisLoginId', 'section'].map(k => an.cols[k]).filter(c => c >= 0).sort((a, b) => a - b);
-    const ex = sc.export.filter(e => e.kind && e.kind !== 'none');
+    // Existing Canvas columns keep Canvas's own order; brand-new columns follow, in the order they were added.
+    const ex = sc.export.filter(e => e.kind && e.kind !== 'none')
+      .map((e, n) => ({ e, key: e.isNew || e.c == null ? 1e9 + n : e.c })).sort((a, b) => a.key - b.key).map(x => x.e);
     const rows = [idCols.map(c => t.rawHeaders[c]).concat(ex.map(e => e.name))];
     an.metaRows.forEach(mr => {
       const src = t.body[mr];
@@ -1182,7 +1358,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       if (r.near) notes.push(GB.fmt(r.near.gap, 2) + ' below ' + r.near.letter);
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
       row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', r.finalPercent != null ? GB.fmt(r.finalPercent, 4) : '', r.finalLetter, notes.join('; '));
-      rows.push(row);
+      rows.push(row.map(GB.safeCell));
     });
     return GB.toCSV(rows);
   };
@@ -1284,14 +1460,36 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
 
   const S = {
     step: 'roster', welcome: true, rosterName: '', rosterTable: null, roster: null, files: {}, excluded: {},
-    scheme: null, res: null,
+    scheme: null, res: null, rosterRows: null, restoredAt: null, save: { on: true, at: null, error: false, gen: 0 },
     ui: { sort: { k: 'name', d: 1 }, q: '', filter: 'all', picker: null, pickQ: '', pickAll: false }
   };
+
+  /* ================= light and dark ================= */
+  const THEME_KEY = 'grade-transfer-theme';
+  let themeMem = 'auto';
+  try { const t = localStorage.getItem(THEME_KEY); if (t === 'light' || t === 'dark') themeMem = t; } catch (e) { /* storage unavailable */ }
+  function applyTheme() {
+    const dark = themeMem === 'dark' || (themeMem === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const b = $('#themeBtn');
+    if (b) b.textContent = 'Theme: ' + (themeMem === 'auto' ? 'Auto' : themeMem === 'dark' ? 'Dark' : 'Light');
+  }
+  if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme());
 
   /* ================= setup (no student data) ================= */
 
   function normalizeScheme(o) {
     if (!o || typeof o !== 'object' || !Array.isArray(o.slots) || !Array.isArray(o.components)) throw new Error('This is not a Grade Transfer setup file.');
+    const okId = v => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(v) && !/^(__proto__|constructor|prototype)$/.test(v);
+    const items = o.bonus && Array.isArray(o.bonus.items) ? o.bonus.items : [];
+    if (o.slots.length > 60 || o.components.length > 200 || items.length > 200 || (Array.isArray(o.scale) && o.scale.length > 60) || (Array.isArray(o.export) && o.export.length > 400)) throw new Error('This setup file is larger than this page accepts.');
+    if (!o.slots.every(x => x && typeof x === 'object' && okId(x.id)) || !items.every(x => x && typeof x === 'object' && okId(x.id)) ||
+        !o.components.every(x => x && typeof x === 'object' && Array.isArray(x.cols || []) && (x.cols || []).every(c => c && typeof c === 'object' && typeof c.h === 'string')) ||
+        !items.every(x => Array.isArray(x.cols || []) && (x.cols || []).every(h => typeof h === 'string')) ||
+        (Array.isArray(o.scale) && !o.scale.every(x => x && typeof x === 'object')) || (Array.isArray(o.export) && !o.export.every(x => x && typeof x === 'object')))
+      throw new Error('This setup file is damaged or was not made by this page.');
+    if (new Set(o.slots.map(x => x.id)).size !== o.slots.length) throw new Error('This setup file lists the same file slot twice.');
+    o.components.forEach(x => { if (!x.cols) x.cols = []; }); items.forEach(x => { if (!x.cols) x.cols = []; });
     const b = GB.blankScheme();
     const sc = Object.assign({}, b, o);
     sc.bonus = { items: (o.bonus && Array.isArray(o.bonus.items)) ? o.bonus.items : [], rule: Object.assign(b.bonus.rule, (o.bonus && o.bonus.rule) || {}) };
@@ -1310,6 +1508,82 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   }
   const slotOf = id => S.scheme.slots.find(s => s.id === id);
   const stateForEngine = () => ({ rosterTable: S.rosterTable, roster: S.roster, files: S.files, excluded: S.excluded, scheme: S.scheme });
+
+  /* ================= saving work in this browser ================= */
+  /* The opened files and every answer are kept in this browser's own storage on this computer,
+     so closing the page does not lose work. Nothing is sent anywhere. */
+  const AUTOSAVE_PREF = 'grade-transfer-autosave', SESSION_LS = 'grade-transfer-session-v1';
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      let req;
+      try { req = indexedDB.open('grade-transfer', 1); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = () => req.result.createObjectStore('kv');
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = db.transaction('kv', mode), r = fn(tx.objectStore('kv'));
+          tx.oncomplete = () => { db.close(); resolve(r.result); };
+          tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+        } catch (e) { db.close(); reject(e); }
+      };
+    });
+  }
+  async function storeWrite(v) {
+    try { await idb('readwrite', s => s.put(v, 'session')); try { localStorage.removeItem(SESSION_LS); } catch (e) { /* ignore */ } }
+    catch (e) { localStorage.setItem(SESSION_LS, JSON.stringify(v)); }
+  }
+  async function storeRead() {
+    try { const v = await idb('readonly', s => s.get('session')); if (v) return v; } catch (e) { /* fall through */ }
+    try { const raw = localStorage.getItem(SESSION_LS); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+  }
+  async function storeErase() {
+    try { await idb('readwrite', s => s.delete('session')); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem(SESSION_LS); } catch (e) { /* ignore */ }
+  }
+  const hasWork = () => !!S.roster || Object.keys(S.files).length > 0;
+  function snapshot() {
+    const files = {};
+    Object.keys(S.files).forEach(id => { const f = S.files[id]; files[id] = { name: f.name, rows: f.rows, manual: f.manual }; });
+    return { v: 1, at: Date.now(), step: S.step, rosterName: S.rosterName, rosterRows: S.rosterRows, files, excluded: S.excluded, scheme: S.scheme };
+  }
+  let saveTimer = null;
+  function eraseSaved() { S.save.gen++; clearTimeout(saveTimer); saveTimer = null; S.save.at = null; S.save.error = false; return storeErase(); }
+  function saveSoon() {
+    if (S.save.on && hasWork()) { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 500); }
+    else if (S.save.at) eraseSaved();
+    showSaveStatus();
+  }
+  async function saveNow() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!S.save.on || !hasWork()) return;
+    const gen = S.save.gen;
+    try {
+      const snap = JSON.parse(JSON.stringify(snapshot()));
+      await storeWrite(snap);
+      if (gen !== S.save.gen) { await storeErase(); return; }
+      S.save.at = snap.at; S.save.error = false;
+    } catch (e) { S.save.error = true; }
+    showSaveStatus();
+  }
+  const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  function showSaveStatus() {
+    const el = $('#saveStatus');
+    if (!el) return;
+    $('#saveText').textContent = !S.save.on ? 'Autosave is off' : S.save.error ? 'Could not save' : (S.save.at && hasWork()) ? 'Saved at ' + clock(S.save.at) : 'Autosave is on';
+    el.dataset.state = !S.save.on ? 'off' : S.save.error ? 'error' : 'on';
+  }
+  function applySession(s) {
+    if (!s || s.v !== 1 || !s.scheme || !Array.isArray(s.scheme.slots) || !Array.isArray(s.scheme.components)) return false;
+    S.scheme = s.scheme; S.files = {};
+    S.rosterName = ''; S.rosterTable = null; S.roster = null; S.rosterRows = null; S.excluded = {};
+    if (s.rosterRows) loadRoster(s.rosterName || 'Canvas export', s.rosterRows);
+    Object.keys(s.files || {}).forEach(id => { const f = s.files[id]; if (slotOf(id) && f && f.rows && loadSlot(id, f.name, f.rows)) S.files[id].manual = f.manual || {}; });
+    if (S.roster) S.excluded = s.excluded || {};
+    S.step = STEPS.some(x => x[0] === s.step) ? s.step : 'roster';
+    S.welcome = false; S.save.at = s.at; S.restoredAt = s.at;
+    return hasWork();
+  }
 
   /* ================= reading files ================= */
 
@@ -1430,7 +1704,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   function loadRoster(name, rows) {
     const t = GB.makeTable(rows, 1);
     if (!t) return false;
-    S.rosterName = name; S.rosterTable = t; S.roster = GB.analyzeCanvas(t);
+    S.rosterName = name; S.rosterRows = rows; S.rosterTable = t; S.roster = GB.analyzeCanvas(t);
     S.excluded = {};
     S.roster.students.forEach(s => { if (s.isTest) S.excluded[s.i] = true; });
     Object.keys(S.files).forEach(id => { S.files[id].manual = {}; autoKey(id); });
@@ -1507,8 +1781,8 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   const inp = (path, value, o) => '<input ' + ((o && o.type) ? 'type="' + o.type + '" ' : '') + 'class="' + ((o && o.cls) || '') + '" data-set="' + path + '"' +
     ((o && o.num) ? ' data-num inputmode="decimal"' : '') + ((o && o.nul) ? ' data-null' : '') + ((o && o.ph) ? ' placeholder="' + esc(o.ph) + '"' : '') +
     ((o && o.title) ? ' title="' + esc(o.title) + '"' : '') + ' value="' + esc(value == null ? '' : value) + '">';
-  const head = (title, lead) => '<h2>' + esc(title) + '</h2><p class="lead">' + lead + '</p>';
-  const dropzone = (target, title, hint) => '<label class="drop" tabindex="0" data-drop="' + esc(target) + '"><b>' + esc(title) + '</b><span class="muted">' + hint +
+  const head = (title, lead) => { S.ui.head = { title, lead }; return ''; };
+  const dropzone = (target, title, hint) => '<label class="drop" tabindex="0" data-drop="' + esc(target) + '"><span class="up" aria-hidden="true"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M10 13.5V4.5M6.5 7.8L10 4.3l3.5 3.5M4.5 13.5v1.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3v-1.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span><b>' + esc(title) + '</b><span class="muted">' + hint +
     '</span><input type="file" data-file="' + esc(target) + '" accept=".csv,.tsv,.txt,.xlsx,.xlsm"></label>' +
     '<div class="small mt">' + btn('Or paste cells copied from a spreadsheet', 'paste', { target }, 'ghost') + '</div>';
 
@@ -1519,7 +1793,14 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     if (!d.open) d.showModal();
   }
 
-  const ICON = { block: ['⛔', 'Needs an answer'], warn: ['⚠️', 'Please confirm'], info: ['ℹ️', 'For your information'] };
+  const sym = (inner, cls, size) => '<svg class="sym ' + cls + '" viewBox="0 0 20 20" width="' + (size || 20) + '" height="' + (size || 20) + '" aria-hidden="true">' + inner + '</svg>';
+  const SYM = {
+    block: s => sym('<circle cx="10" cy="10" r="9"/><rect class="g" x="9" y="4.8" width="2" height="6.8" rx="1"/><circle class="g" cx="10" cy="14.3" r="1.2"/>', 'red', s),
+    warn: s => sym('<path d="M10 1.6c.75 0 1.4.4 1.78 1.05l6.9 12.1c.75 1.3-.2 2.95-1.78 2.95H3.1c-1.58 0-2.53-1.65-1.78-2.95l6.9-12.1C8.6 2 9.25 1.6 10 1.6z"/><rect class="g" x="9" y="6.6" width="2" height="5.8" rx="1"/><circle class="g" cx="10" cy="14.7" r="1.15"/>', 'orange', s),
+    info: s => sym('<circle cx="10" cy="10" r="9"/><circle class="g" cx="10" cy="5.9" r="1.2"/><rect class="g" x="9" y="8.5" width="2" height="6.6" rx="1"/>', 'gray', s),
+    good: s => sym('<circle cx="10" cy="10" r="9"/><path class="s" d="M5.9 10.4l2.8 2.8 5.5-6.1"/>', 'green', s)
+  };
+  const ICON = { block: [SYM.block(), 'Needs an answer'], warn: [SYM.warn(), 'Please confirm'], info: [SYM.info(), 'For your information'] };
   function issueHtml(is, here) {
     const pre = is.key.split(':')[0];
     const a = [];
@@ -1532,7 +1813,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     if (is.key === 'test-student') a.push(btn('Leave it out', 'excludeTest'));
     if (is.students && is.students.length) a.push(btn('Show who', 'showStudents', { key: is.key }));
     if (is.step !== here && is.step !== 'review') a.push(btn('Go to "' + stepName(is.step) + '"', 'go', { step: is.step }));
-    return '<div class="issue ' + is.level + '"><div class="ico" aria-hidden="true">' + ICON[is.level][0] + '</div><div><div class="kind">' + ICON[is.level][1] +
+    return '<div class="issue ' + is.level + '"><div class="ico">' + ICON[is.level][0] + '</div><div><div class="kind">' + ICON[is.level][1] +
       '</div><div class="title">' + esc(is.title) + '</div>' + (is.detail ? '<div class="detail">' + esc(is.detail) + '</div>' : '') +
       (a.length ? '<div class="acts">' + a.join('') + '</div>' : '') + '</div></div>';
   }
@@ -1549,17 +1830,38 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
 
   /* ================= navigation ================= */
 
+  const CHECK = '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6.4l2.3 2.3 4.7-5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   function renderNav() {
     $('#nav').innerHTML = STEPS.map(([id, label], n) => {
-      const mine = S.res.issues.filter(i => i.step === id);
+      const mine = S.res.issues.filter(i => i.step === id && i.key !== 'no-roster');
       const b = mine.filter(i => i.level === 'block').length, w = mine.filter(i => i.level === 'warn').length;
-      let badge = '';
-      if (b) badge = '<span class="badge block" title="Needs an answer">' + b + ' to answer</span>';
-      else if (w) badge = '<span class="badge warn" title="Please confirm">' + w + ' to confirm</span>';
-      else if (S.roster && (id !== 'export' || S.res.ready)) badge = '<span class="badge ok" title="Nothing open">✓</span>';
-      return '<button class="step" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="n">' + (n + 1) +
-        '</span><span class="label">' + label + '</span>' + badge + '</button>';
+      let state = 'todo', note = '', dot = String(n + 1);
+      if (b) { state = 'bad'; note = b + ' to answer'; dot = '!'; }
+      else if (w) { state = 'warn'; note = w + ' to confirm'; dot = '!'; }
+      else if (S.roster && (id !== 'export' || S.res.ready)) { state = 'done'; dot = CHECK; }
+      return '<button class="st ' + state + '" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="dot">' + dot +
+        '</span><span class="st-text"><span class="st-name">' + label + '</span>' + (note ? '<span class="st-note">' + note + '</span>' : '') + '</span></button>';
     }).join('');
+  }
+
+  function slotPill(id) {
+    const lk = S.res.links[id];
+    const open = S.res.issues.filter(x => x.slot === id && x.level !== 'info');
+    if (open.length) return '<span class="pill ' + (open.some(x => x.level === 'block') ? 'bad' : 'warn') + '">' + plural(open.length, 'thing') + ' to sort out</span>';
+    if (lk) return '<span class="pill ok">' + plural(lk.rowsByStudent.size, 'student') + ' matched</span>';
+    return '';
+  }
+
+  function weightsCard(wsum) {
+    const parts = S.scheme.components.filter(c => Number(c.weight) > 0);
+    if (!parts.length) return '';
+    let bar = '<div class="wbar" role="img" aria-label="How the weights add up">';
+    parts.forEach(c => {
+      const w = Number(c.weight);
+      bar += '<div class="wseg" style="flex:' + w + ' 1 0" data-tip="' + esc((c.name || c.id) + ': ' + num(w, 2) + '% of the grade') + '"><span>' + esc(c.id) + '</span><b>' + num(w, 2) + '%</b></div>';
+    });
+    if (wsum < 100 - 1e-6) bar += '<div class="wseg empty" style="flex:' + (100 - wsum) + ' 1 0" data-tip="' + esc('Not assigned: ' + num(100 - wsum, 2) + '%') + '"><span>not assigned</span></div>';
+    return '<div class="card"><div class="row mid"><h3 class="grow" style="margin:0">How the grade adds up</h3><span class="bar-total">' + num(wsum, 4) + '% in total</span></div>' + bar + '</div></div>';
   }
 
   /* ================= step 1: class list ================= */
@@ -1579,7 +1881,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
         'In Canvas: Grades, then Export, then Export Entire Gradebook.') + '</div>';
     }
     const r = S.roster, kept = r.students.filter(s => !S.excluded[s.i]).length;
-    const sections = {};
+    const sections = Object.create(null);
     r.students.forEach(s => { if (!S.excluded[s.i]) sections[s.section || '(no section)'] = (sections[s.section || '(no section)'] || 0) + 1; });
     const idNames = { id: 'ID', sisUserId: 'SIS User ID', sisLoginId: 'SIS Login ID', integrationId: 'Integration ID' };
     const have = Object.keys(idNames).filter(k => r.cols[k] >= 0 && r.students.some(s => s.ids[k])).map(k => idNames[k]);
@@ -1594,7 +1896,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       r.students.map(s => '<tr class="' + (S.excluded[s.i] ? 'out' : '') + '"><td><input type="checkbox" data-change="include" data-i="' + s.i + '"' + (S.excluded[s.i] ? '' : ' checked') + ' aria-label="Include ' + esc(s.name) + '"></td><td>' +
         esc(s.name) + (s.isTest ? ' <span class="tag">Canvas test student</span>' : '') + '</td><td>' + esc(s.ids.sisLoginId) + '</td><td>' + esc(s.ids.sisUserId) + '</td><td>' + esc(s.section) + '</td></tr>').join('') +
       '</tbody></table></div></details></div>';
-    return h + '<div class="row">' + btn('Next: score files', 'go', { step: 'files' }, 'primary') + '</div>';
+    return h;
   }
 
   /* ================= step 2: score files ================= */
@@ -1609,13 +1911,13 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   function slotCard(slot, i) {
     const f = S.files[slot.id], lk = S.res.links[slot.id], users = usedBy(slot.id);
     let h = '<div class="card"><div class="row">' + field('What this file is', inp('scheme.slots.' + i + '.label', slot.label), 'grow') +
-      (!users.length ? btn('Remove', 'rmSlot', { i }, 'danger') : '') + '</div>' +
+      (!users.length ? btn('Remove', 'rmSlot', { i }, 'danger right') : '') + '</div>' +
       '<p class="small muted mt">' + (users.length ? 'Used for: ' + users.map(esc).join(', ') : 'Not used by any part of the grade yet.') + '</p>';
     h += S.res.issues.filter(x => x.slot === slot.id && x.step === 'files').sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'files')).join('');
     if (!f) return h + '<div class="mt">' + dropzone(slot.id, 'Drop the file here, or click to choose it', 'CSV from Gradescope, or any CSV or Excel sheet.') + '</div></div>';
 
     const t = f.table;
-    h += '<div class="row mid mt"><div class="grow"><b>' + esc(f.name) + '</b> <span class="muted">· ' + plural(t.body.length, 'row') + ', ' + plural(t.headers.length, 'column') + '</span></div>' +
+    h += '<div class="row mid mt"><div class="grow"><b>' + esc(f.name) + '</b> <span class="muted">· ' + plural(t.body.length, 'row') + ', ' + plural(t.headers.length, 'column') + '</span></div>' + slotPill(slot.id) +
       btn('Use a different file', 'clearSlot', { slot: slot.id }) + '</div>';
     h += '<div class="row mt">' + field('Column names are on row', '<input class="num" type="number" min="0" max="50" data-change="headerRow" data-slot="' + esc(slot.id) + '" value="' + t.headerRow + '" title="0 means the sheet has no row of column names">') +
       '<div class="grow scroll"><table><thead><tr>' + t.headers.slice(0, 7).map(x => '<th>' + esc(x) + '</th>').join('') + (t.headers.length > 7 ? '<th>…</th>' : '') + '</tr></thead><tbody>' +
@@ -1660,7 +1962,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     return head('Score files', 'Add each file that holds scores: Gradescope exports, attendance sheets, sign-in lists. The page works out which column identifies the student and shows you who did not match.') +
       S.res.issues.filter(x => x.step === 'files' && !x.slot).map(x => issueHtml(x, 'files')).join('') +
       S.scheme.slots.map(slotCard).join('') +
-      '<div class="row">' + btn('Add another file', 'addSlot') + btn('Next: course grade', 'go', { step: 'formula' }, 'primary') + '</div>';
+      '<div class="row">' + btn('Add another file', 'addSlot') + '</div>';
   }
 
   /* ================= column picker (shared by grade parts and bonus) ================= */
@@ -1690,7 +1992,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       field('Short name', inp('scheme.components.' + n + '.id', c.id, { cls: 'short', title: 'Used in formulas. Letters, digits and underscores.' })) +
       field('Weight %', inp('scheme.components.' + n + '.weight', c.weight, { cls: 'num', num: true, title: 'Use 0 if it is for information only' })) +
       field('Comes from', '<select data-change="compType" data-n="' + n + '">' + opt('columns', 'Score columns in a file', c.type) + opt('formula', 'A formula of other parts', c.type) + '</select>') +
-      btn('Remove', 'rmComp', { n }, 'danger') + '</div>' + mine.map(x => issueHtml(x, 'formula')).join('');
+      btn('Remove', 'rmComp', { n }, 'danger right') + '</div>' + mine.map(x => issueHtml(x, 'formula')).join('');
     if (c.type === 'formula') {
       h += '<div class="mt">' + field('Formula', inp('scheme.components.' + n + '.formula', c.formula, { ph: 'max(MT1, avg(MT2, FINAL))' })) +
         '<p class="small muted mt">Use the short names of other parts (' + (S.scheme.components.filter(x => x !== c).map(x => esc(x.id)).join(', ') || 'none yet') +
@@ -1717,9 +2019,8 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     const sc = S.scheme, wsum = sc.components.reduce((a, c) => a + (Number(c.weight) || 0), 0);
     return head('Course grade', 'List the parts of the grade and what each one is worth. A part is either score columns from a file, or a formula built from other parts.') +
       S.res.issues.filter(x => x.step === 'formula' && x.comp == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'formula')).join('') +
-      sc.components.map(compCard).join('') +
-      '<div class="card row mid"><div class="grow bar-total">Weights add up to ' + num(wsum, 4) + '%</div>' + btn('Add a part', 'addComp') + '</div>' +
-      '<div class="row">' + btn('Next: bonus', 'go', { step: 'bonus' }, 'primary') + '</div>';
+      weightsCard(wsum) + sc.components.map(compCard).join('') +
+      '<div class="row">' + btn('Add a part', 'addComp') + '</div>';
   }
 
   /* ================= step 4: bonus ================= */
@@ -1732,7 +2033,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
         opt('count', 'Count how many times a student appears', b.type) + '</select>') +
       field('File', slotSelect('scheme.bonus.items.' + n + '.slot', b.slot)) +
       field(b.type === 'count' ? 'Points per appearance' : 'Multiply by', inp('scheme.bonus.items.' + n + '.scale', b.scale, { cls: 'num', num: true })) +
-      btn('Remove', 'rmBonus', { n }, 'danger') + '</div>' + mine.map(x => issueHtml(x, 'bonus')).join('');
+      btn('Remove', 'rmBonus', { n }, 'danger right') + '</div>' + mine.map(x => issueHtml(x, 'bonus')).join('');
     if (b.type === 'columns') {
       h += '<h4>Columns (' + b.cols.length + ')</h4><div class="chips">' + b.cols.map((x, k) => '<span class="chip' + (f && f.table.headers.indexOf(x) < 0 ? ' lost' : '') + '">' + esc(x) +
         (f && f.table.headers.indexOf(x) < 0 ? ' (not in file)' : '') + '<button data-act="rmCol" data-kind="b" data-n="' + n + '" data-k="' + k + '" aria-label="Remove ' + esc(x) + '">×</button></span>').join('') +
@@ -1768,8 +2069,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     return head('Bonus', 'Bonus points come from things outside the weighted grade: handouts, section attendance, review sessions. Say where they come from, then what they do.') +
       S.res.issues.filter(x => x.step === 'bonus' && x.bonus == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') +
       sc.bonus.items.map(bonusCard).join('') + '<div class="row" style="margin-bottom:14px">' + btn('Add a bonus source', 'addBonus') + '</div>' + rule +
-      (bonusVals.length && sc.bonus.items.length ? '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount' + (r.mode === 'step' && isFinite(Number(r.threshold)) && r.threshold !== '' && r.threshold != null ? ', and where the cutoff sits' : '') + '</div>' + bonusChart(bonusVals) + '</div>' : '') +
-      '<div class="row">' + btn('Next: letter grades', 'go', { step: 'scale' }, 'primary') + '</div>';
+      (bonusVals.length && sc.bonus.items.length ? '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount' + (r.mode === 'step' && isFinite(Number(r.threshold)) && r.threshold !== '' && r.threshold != null ? ', and where the cutoff sits' : '') + '</div>' + bonusChart(bonusVals) + '</div>' : '');
   }
 
   /* ================= step 5: letter grades ================= */
@@ -1785,8 +2085,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       '<div class="card"><h3>Rounding</h3><div class="sentence">Before choosing the letter, <select data-set="scheme.rounding.mode">' + opt('none', 'use the exact percentage', sc.rounding.mode) + opt('round', 'round the percentage', sc.rounding.mode) + '</select>' +
       (sc.rounding.mode === 'round' ? ' to ' + inp('scheme.rounding.decimals', sc.rounding.decimals, { cls: 'num', num: true }) + ' decimal place(s).' : '') + '</div>' +
       '<div class="sentence">Mark students who are within ' + inp('scheme.nearMargin', sc.nearMargin, { cls: 'num', num: true }) + ' percentage points below a cutoff, so you can look at them.</div></div>' +
-      (S.res.stats && S.res.stats.percent.n ? '<div class="card chart wide"><h3>Where the cutoffs fall</h3><div class="sub">Course grade before bonus, one bar per percentage point</div>' + curveChart() + '</div>' : '') +
-      '<div class="row">' + btn('Next: review', 'go', { step: 'review' }, 'primary') + '</div>';
+      (S.res.stats && S.res.stats.percent.n ? '<div class="card chart wide"><h3>Where the cutoffs fall</h3><div class="sub">Course grade before bonus, one bar per percentage point</div>' + curveChart() + '</div>' : '');
   }
 
   /* ================= charts ================= */
@@ -1943,7 +2242,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     let h = head('Review', 'Check the whole class before anything goes to Canvas. Click a student to see exactly how their grade was worked out.');
     if (!S.roster) return h + issuesFor('roster');
     h += openQuestions('review');
-    if (S.res.ready) h += '<div class="issue good"><div class="ico" aria-hidden="true">✅</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
+    if (S.res.ready) h += '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
     const notes = S.res.issues.filter(x => x.level === 'info');
     if (notes.length) h += '<details class="card nums" style="margin-top:0"><summary>' + plural(notes.length, 'note') + ' about the data (nothing you have to do)</summary><div class="mt">' + notes.map(x => issueHtml(x, 'review')).join('') + '</div></details>';
     const p = st.percent;
@@ -1966,7 +2265,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       '<select data-change="filter" aria-label="Show">' + [['all', 'Everyone'], ['bumped', 'Raised by bonus'], ['near', 'Close to a cutoff'], ['notes', 'Has a note'], ['open', 'Not computed yet'], ['out', 'Left out']].map(([v, l]) => opt(v, l, S.ui.filter)).join('') + '</select></div>' +
       '<div class="scroll tall" data-keep="students"><table><thead><tr><th title="Untick to leave a student out of the upload">In upload</th>' + th('name', 'Student') + sc.components.map(c => th('c:' + c.id, c.id, 'n')).join('') +
       th('percent', 'Grade', 'n') + th('letter', 'Letter') + th('bonus', 'Bonus', 'n') + th('final', 'Final') + '<th>Notes</th></tr></thead><tbody id="tbody">' + tableBody() + '</tbody></table></div></div>';
-    return h + '<div class="row">' + btn('Next: send to Canvas', 'go', { step: 'export' }, 'primary') + '</div>';
+    return h;
   }
 
   function showDetail(i) {
@@ -2060,10 +2359,32 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     const keep = {};
     document.querySelectorAll('[data-keep]').forEach(el => { keep[el.dataset.keep] = el.scrollTop; });
     renderNav();
-    $('#main').innerHTML = VIEWS[S.step]();
+    const back = S.restoredAt ? '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Picked up where you left off</div><div class="title">Your files and answers were saved in this browser.</div>' +
+      '<div class="detail">Last saved ' + esc(new Date(S.restoredAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })) + '. Nothing was sent anywhere.</div><div class="acts">' + btn('OK', 'dismissRestored', {}, 'primary') + btn('Start over instead', 'startOver') + '</div></div></div>' : '';
+    S.ui.head = { title: '', lead: '' };
+    const view = VIEWS[S.step]();
+    const at = STEPS.findIndex(x => x[0] === S.step);
+    const open = S.res.issues.filter(i => i.level !== 'info' && i.key !== 'no-roster').length;
+    const status = !S.roster ? '' : S.res.ready ? '<span class="pill ok">Ready to send</span>' : open ? '<span class="pill ' + (S.res.blocking ? 'bad' : 'warn') + '">' + plural(open, 'open question') + '</span>' : '';
+    $('#head').innerHTML = '<div><div class="eyebrow">Step ' + (at + 1) + ' of ' + STEPS.length + '</div><h1>' + esc(S.ui.head.title) + '</h1><p>' + S.ui.head.lead + '</p></div><div class="ph-side">' + status + '</div>';
+    $('#main').innerHTML = back + view;
+    $('#foot').innerHTML = (at > 0 ? btn('Back', 'go', { step: STEPS[at - 1][0] }) : '<span></span>') +
+      (at < STEPS.length - 1 ? btn('Next: ' + STEPS[at + 1][1], 'go', { step: STEPS[at + 1][0] }, 'primary') : '');
     document.querySelectorAll('[data-keep]').forEach(el => { if (keep[el.dataset.keep]) el.scrollTop = keep[el.dataset.keep]; });
   }
-  function refresh() { S.res = GB.compute(stateForEngine()); persist(); render(); }
+  function refresh() {
+    try { S.res = GB.compute(stateForEngine()); S.crashed = false; }
+    catch (e) {
+      // Should never happen. If it does, show it plainly instead of a blank page, and do not save over good work.
+      S.crashed = true;
+      S.res = { issues: [{ level: 'block', step: S.step, key: 'crash', title: 'Something in these files or settings could not be processed', detail: 'Nothing was calculated, so nothing can be downloaded. Undo your last change, or use Start over. Technical detail: ' + String(e && e.message).slice(0, 160) }],
+        students: [], links: {}, order: [], letterCounts: [], unresolved: [], blocking: 1, toConfirm: 0, ready: false,
+        stats: { percent: { n: 0 }, finalPercent: { n: 0 }, bonus: { n: 0 }, comps: {}, graded: 0, excluded: 0, bumped: 0, qualifies: 0, near: 0 } };
+    }
+    persist();
+    try { render(); } catch (e) { $('#main').innerHTML = '<div class="issue block"><div class="ico">' + SYM.block() + '</div><div><div class="kind">Needs an answer</div><div class="title">This step could not be shown</div><div class="detail">' + esc(String(e && e.message).slice(0, 160)) + '</div><div class="acts">' + btn('Start over', 'startOver') + '</div></div></div>'; }
+    if (!S.crashed) saveSoon();
+  }
   let pending = false;
   function refreshSoon() {
     if (pending) return;
@@ -2095,7 +2416,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   const newId = (prefix, list) => { let n = list.length + 1; while (list.some(x => x.id === prefix + n)) n++; return prefix + n; };
   const colsOf = (kind, n) => (kind === 'c' ? S.scheme.components[n].cols.map(x => x.h) : S.scheme.bonus.items[n].cols);
   function setCols(kind, n, headers) {
-    if (kind === 'c') { const c = S.scheme.components[n], old = Object.fromEntries(c.cols.map(x => [x.h, x])); c.cols = headers.map(h => old[h] || { h, max: null }); }
+    if (kind === 'c') { const c = S.scheme.components[n], old = new Map(c.cols.map(x => [x.h, x])); c.cols = headers.map(h => old.get(h) || { h, max: null }); }
     else S.scheme.bonus.items[n].cols = headers;
   }
 
@@ -2104,13 +2425,28 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
   const ACT = {
     go: d => { S.step = d.step; S.ui.picker = null; render(); window.scrollTo(0, 0); },
     closeDlg: () => $('#dlg').close(),
+    theme: () => {
+      themeMem = themeMem === 'auto' ? 'light' : themeMem === 'light' ? 'dark' : 'auto';
+      try { if (themeMem === 'auto') localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, themeMem); } catch (e) { /* ignore */ }
+      applyTheme();
+    },
+    dismissRestored: () => { S.restoredAt = null; render(); },
+    eraseDamaged: () => { eraseSaved(); $('#dlg').close(); },
+    saveInfo: () => dialog('Your work is saved as you go',
+      '<p>' + (S.save.on ? 'The files you open and every answer you give are saved in this browser, on this computer. Close the page and open it again later, and you carry on where you stopped.' : 'Autosave is off. If you close the page, the files you opened and your answers are gone.') + '</p>' +
+      '<p class="mt muted">Saved work never leaves this computer. On a shared computer, turn autosave off or use Start over when you finish, so the next person cannot open it.</p>' +
+      (S.save.error && S.save.on ? '<p class="mt"><b>This browser refused to save.</b> It may be in private mode or out of space. Keep the page open until you have downloaded your files.</p>' : '') +
+      '<div class="row mt">' + (S.save.on ? btn('Turn autosave off and erase saved work', 'autosaveOff', {}, 'danger') : btn('Turn autosave on', 'autosaveOn', {}, 'primary')) + '</div>'),
+    autosaveOff: () => { S.save.on = false; try { localStorage.setItem(AUTOSAVE_PREF, 'off'); } catch (e) { /* ignore */ } eraseSaved(); $('#dlg').close(); showSaveStatus(); },
+    autosaveOn: () => { S.save.on = true; try { localStorage.removeItem(AUTOSAVE_PREF); } catch (e) { /* ignore */ } $('#dlg').close(); saveSoon(); },
     sample: () => loadSample(),
     useTemplate: () => { S.scheme = GB.templateScheme(); S.welcome = false; refresh(); },
     useBlank: () => { S.scheme = GB.blankScheme(); S.welcome = false; refresh(); },
     pickSetup: () => $('#setupFile').click(),
     saveSetup: () => download('grade_transfer_setup_' + today() + '.json', JSON.stringify(S.scheme, null, 2)),
     startOver: () => {
-      if (!confirm('Remove the files you opened and start again? Your setup (weights, cutoffs, column choices) is kept.')) return;
+      if (!confirm('Remove the files you opened and the work saved in this browser, and start again? Your setup (weights, cutoffs, column choices) is kept.')) return;
+      eraseSaved(); S.restoredAt = null; S.rosterRows = null;
       S.rosterName = ''; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.scheme = normalizeScheme(S.scheme); S.step = 'roster'; S.welcome = true;
       refresh();
     },
@@ -2125,7 +2461,7 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
       if (p.unterminatedQuote) return dialog('That could not be read', '<p>A quotation mark in the pasted text is never closed.</p>');
       accept(d.target, 'pasted cells', p.rows);
     },
-    clearRoster: () => { S.rosterName = ''; S.rosterTable = null; S.roster = null; S.excluded = {}; S.scheme.acks = {}; refresh(); },
+    clearRoster: () => { S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.excluded = {}; S.scheme.acks = {}; refresh(); },
     clearSlot: d => { delete S.files[d.slot]; slotOf(d.slot).missingPolicy = null; refresh(); },
     addSlot: () => { S.scheme.slots.push({ id: newId('s', S.scheme.slots), label: 'Another file', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null }); refresh(); },
     rmSlot: d => { const s = S.scheme.slots[Number(d.i)]; delete S.files[s.id]; S.scheme.slots.splice(Number(d.i), 1); refresh(); },
@@ -2268,10 +2604,24 @@ ol.how { margin: 6px 0 0; padding-left: 20px; } ol.how li { margin-bottom: 4px; 
     tip.style.left = Math.max(4, Math.min(window.innerWidth - w - 4, e.clientX + 12)) + 'px';
     tip.style.top = (e.clientY + 16 + hgt > window.innerHeight ? e.clientY - hgt - 10 : e.clientY + 16) + 'px';
   });
-  window.addEventListener('beforeunload', e => { if (S.roster) { e.preventDefault(); e.returnValue = ''; } });
+  // Browsers show their own "Leave site?" prompt for this. A page cannot change its wording.
+  window.addEventListener('beforeunload', e => { if (hasWork()) { if (saveTimer) saveNow(); e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) saveNow(); });
 
+  applyTheme();
   restore();
+  try { S.save.on = localStorage.getItem(AUTOSAVE_PREF) !== 'off'; } catch (e) { /* storage unavailable */ }
   refresh();
+  if (S.save.on) storeRead().then(s => {
+    if (!s || hasWork()) return;
+    try { if (applySession(s)) refresh(); }
+    catch (e) {
+      S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.restoredAt = null; S.scheme = GB.blankScheme(); S.step = 'roster';
+      refresh();
+      dialog('Your saved work could not be reopened', '<p>The copy saved in this browser is damaged. It has not been deleted.</p><div class="row mt">' + btn('Erase it and start fresh', 'eraseDamaged', {}, 'danger') + '</div>');
+    }
+  });
   window.GradeTransfer = { state: S, loadSample };   // for testing in the console
 })();
 

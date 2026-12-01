@@ -112,6 +112,17 @@ test('canvas: meta rows, test student, ids kept as text, read-only columns', () 
   const a2 = GB.analyzeCanvas(t2);
   assert.strictEqual(a2.pointsRow, -1); assert.strictEqual(a2.students[0].ids.id, '0042'); assert.strictEqual(a2.students[0].ids.sisUserId, '007');
 });
+test('canvas: only Canvas totals are read-only, not assignments with similar names', () => {
+  const head = ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', 'Final Exam (30%) (11)', 'Final Course Grade (without bonus, percentage) (12)',
+    'Final course grade (with bonus) (13)', 'Assignments Current Score', 'Assignments Unposted Final Score', 'Final Class Grades Final Score', 'Current Grade', 'Unposted Final Grade', 'Final Points', 'Override Score', 'Override Status', 'Notes'];
+  const pts = ['    Points Possible', '', '', '', '', '30', '100', '0', '(read only)', '(read only)', '(read only)', '(read only)', '(read only)', '(read only)', '', '', ''];
+  const an = GB.analyzeCanvas(GB.makeTable([head, pts, ['Doe, Jo', '1', '2', 'jdoe', 'A'].concat(new Array(12).fill(''))], 1));
+  const ro = Object.fromEntries(an.assignments.map(a => [a.header, a.readOnly]));
+  ['Final Exam (30%) (11)', 'Final Course Grade (without bonus, percentage) (12)', 'Final course grade (with bonus) (13)', 'Notes'].forEach(h => assert.strictEqual(ro[h], false, h));
+  ['Assignments Current Score', 'Assignments Unposted Final Score', 'Final Class Grades Final Score', 'Current Grade', 'Unposted Final Grade', 'Final Points', 'Override Score', 'Override Status'].forEach(h => assert.strictEqual(ro[h], true, h));
+  assert.strictEqual(an.assignments.find(a => a.canvasId === '12').points, 100);
+});
+
 test('source: score columns, max points from pair, from header, identity excluded', () => {
   const d = GB.sampleData();
   const an = GB.analyzeSource(GB.makeTable(d.gradescope, 1));
@@ -337,6 +348,14 @@ test('export: Canvas file keeps identity cells byte for byte and skips left-out 
   assert.strictEqual(rec.length, 1 + 73);
 });
 
+test('export: columns follow the Canvas order however they were mapped, new columns last', () => {
+  const { st, res } = readySample();
+  st.scheme.export.reverse();
+  st.scheme.export.unshift({ name: 'Bonus points', isNew: true, c: null, kind: 'bonus' });
+  const head = GB.parseDelimited(GB.buildCanvasCSV(st, GB.compute(st)).csv).rows[0];
+  assert.deepStrictEqual(head.slice(5), ['Homework (30%) (1001)', 'Best of midterms (15%) (1003)', 'Course grade (percentage) (1006)', 'Course letter (with bonus) (1008)', 'Bonus points']);
+});
+
 test('export: a student with an unknown value is never written', () => {
   const { st } = readySample();
   st.scheme.slots[0].missingPolicy = null;
@@ -344,6 +363,120 @@ test('export: a student with an unknown value is never written', () => {
   assert.ok(!res.ready);
   const ex = GB.buildCanvasCSV(st, res);
   assert.deepStrictEqual(ex.skipped, [9]); assert.strictEqual(ex.count, 71);
+});
+
+/* ---------- hostile or broken data: nothing in a file is ever executed ---------- */
+function tiny(comps, sheet, canvas) {
+  const sc = GB.blankScheme();
+  sc.components = comps;
+  sc.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  const st = baseState(sc, canvas || [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2']]);
+  load(st, 's1', sheet);
+  return st;
+}
+const part = (id, h, weight, max) => ({ id, name: id, type: 'columns', slot: 's1', cols: [{ h, max: max === undefined ? 10 : max }], weight, drop: 0, denom: null });
+const blocksOf = r => r.issues.filter(i => i.level === 'block').map(i => i.key).sort();
+const warnsOf = r => r.issues.filter(i => i.level === 'warn').map(i => i.key).sort();
+
+test('hostile: numbers that overflow are not numbers', () => {
+  ['1e999', '-1e999', '9'.repeat(400), '1e309'].forEach(s => assert.ok(Number.isNaN(GB.num(s)), s.slice(0, 12)));
+  assert.strictEqual(GB.num('1e2'), 100); assert.strictEqual(GB.num('1e308'), 1e308);
+});
+
+test('hostile: formula-looking or overflowing score cells block, and never become a grade', () => {
+  for (const cell of ['Max(100,score)', '=MAX(100,A1)', '=100', '=1+1', '=HYPERLINK("http://x","y")', '1e999', '100%', '1,000', '0x64', 'Infinity', 'NaN', '@SUM(A1:A9)', '+cmd|calc']) {
+    const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', cell], ['2', '7']]);
+    const r = GB.compute(st);
+    assert.deepStrictEqual(blocksOf(r), ['bad:s1:hw'], cell);
+    assert.strictEqual(r.students[0].percent, null, cell + ' must not produce a grade');
+    assert.strictEqual(r.students[0].letter, '', cell);
+    close(r.students[1].percent, 70);
+    assert.ok(!r.ready);
+    assert.deepStrictEqual(GB.buildCanvasCSV(st, r).skipped, [0], cell + ' student is not written');
+  }
+});
+
+test('hostile: negative scores and scores above the maximum must be confirmed', () => {
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '100000'], ['2', '-50']]);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['neg:HW:1', 'overcell:HW:1']);
+  assert.ok(!r.ready, 'not ready until someone has looked');
+  st.scheme.acks['neg:HW:1'] = true; st.scheme.acks['overcell:HW:1'] = true;
+  r = GB.compute(st);
+  assert.ok(r.ready); close(r.students[0].percent, 1000000); close(r.students[1].percent, -500);
+  assert.strictEqual(r.students[0].letter, 'A'); assert.strictEqual(r.students[1].letter, 'F');
+});
+
+test('hostile: negative or oversized bonus must be confirmed', () => {
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw', 'extra', 'extra - Max Points', 'gift'], ['1', '5', '9', '2', '-3'], ['2', '5', '1', '2', '4']]);
+  st.scheme.bonus.items = [{ id: 'b1', name: 'Extra', type: 'columns', slot: 's1', cols: ['extra'], scale: 1 }, { id: 'b2', name: 'Gift', type: 'lookup', slot: 's1', valueHeader: 'gift', cols: [], scale: 1 }];
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['bneg:b2:1', 'bover:b1:1']);
+});
+
+test('hostile: columns and parts named like JavaScript internals behave like any other name', () => {
+  const t = GB.makeTable([['SID', 'constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'], ['a', '1', '2', '3', '4', '5']], 1);
+  assert.deepStrictEqual(t.headers, ['SID', 'constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf']);
+  const an = GB.analyzeSource(t);
+  assert.strictEqual(an.byHeader.isPrototypeOf, undefined, 'no inherited keys');
+  assert.strictEqual(an.byHeader['__proto__'].header, '__proto__');
+  const st = tiny([part('toString', '__proto__', 50), part('hasOwnProperty', 'constructor', 50)], [['ID', '__proto__', 'constructor'], ['1', '9', '7'], ['2', '4', '4']]);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), []); close(r.students[0].percent, 80); close(r.students[1].percent, 40);
+  for (const id of ['constructor', '__proto__', 'prototype', 'max', 'AVG']) {
+    assert.ok(blocksOf(GB.compute(tiny([part(id, 'hw', 100)], [['ID', 'hw'], ['1', '9'], ['2', '4']]))).some(k => k.indexOf('badid') === 0), id + ' is reserved');
+  }
+});
+
+test('hostile: formulas cannot crash the calculation', () => {
+  const run = f => GB.compute(tiny([part('HW', 'hw', 100), { id: 'F', name: 'F', type: 'formula', formula: f, weight: 0 }], [['ID', 'hw'], ['1', '9'], ['2', '4']]));
+  assert.deepStrictEqual(blocksOf(run('toString + constructor + __proto__')), ['unknownvar:1']);
+  assert.deepStrictEqual(blocksOf(run('('.repeat(20000) + '1' + ')'.repeat(20000))), ['formula:1']);
+  assert.deepStrictEqual(blocksOf(run('('.repeat(200) + '1' + ')'.repeat(200))), ['formula:1'], 'nested too deeply');
+  assert.deepStrictEqual(blocksOf(run('-'.repeat(300) + '1')), ['formula:1']);
+  assert.deepStrictEqual(blocksOf(run('alert(1)')), ['formula:1'], 'only max, min, avg and sum are functions');
+  assert.deepStrictEqual(blocksOf(run('HW; process.exit()')), ['formula:1']);
+  assert.deepStrictEqual(blocksOf(run('HW / (HW - HW)')), ['feval:F'], 'division by zero is reported');
+  assert.deepStrictEqual(blocksOf(run('max(HW, 0.5)')), []);
+});
+
+test('hostile: formula-like names are flagged, and neutralised in the results file', () => {
+  const canvas = [['Student', 'ID', 'Section'], ['    Points Possible', '', ''], ['=HYPERLINK("http://x","click")', '1', '@SUM(1)'], ['+cmd|calc', '2', 'A'], ['Fine, Name', '3', '-12']];
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '9'], ['2', '4'], ['3', '6']], canvas);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['formula-text:2'], 'two students; a plain number like -12 is not a formula');
+  st.scheme.acks['formula-text:2'] = true;
+  r = GB.compute(st);
+  const rec = GB.parseDelimited(GB.buildResultsCSV(st, r)).rows;
+  assert.strictEqual(rec[1][0], "'=HYPERLINK(\"http://x\",\"click\")"); assert.strictEqual(rec[1][4], "'@SUM(1)");
+  assert.strictEqual(rec[2][0], "'+cmd|calc"); assert.strictEqual(rec[3][0], 'Fine, Name'); assert.strictEqual(rec[3][4], '-12');
+  rec.slice(1).forEach(row => row.forEach(cell => assert.ok(!/^[=+@]/.test(cell), 'no cell starts a formula: ' + cell)));
+  const up = GB.parseDelimited(GB.buildCanvasCSV(st, r).csv).rows;
+  assert.strictEqual(up[2][0], '=HYPERLINK("http://x","click")', 'the Canvas file keeps identity cells exactly as Canvas wrote them');
+});
+
+test('hostile: two columns with the same name must be confirmed', () => {
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw', 'hw'], ['1', '9', '0'], ['2', '4', '10']]);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['dupcol:HW:hw']);
+  close(r.students[0].percent, 90, 'the first column keeps the name');
+});
+
+test('hostile: random garbage never throws and never yields a grade from a non-number', () => {
+  const junk = ['', ' ', '=1+1', 'Max(100,score)', '1e999', '-1', '0', '10', '7.5', 'NaN', 'null', 'undefined', '<img src=x onerror=alert(1)>', '"', "'", ',', '\n', '\t', '__proto__', 'constructor',
+    '9'.repeat(50), '١٢', '1.2.3', '+5', '5-', '\u0000', 'true', '[object Object]', '${1+1}', '{{7*7}}', "'; DROP TABLE students;--"];
+  let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pick = () => junk[Math.floor(rnd() * junk.length)];
+  for (let n = 0; n < 300; n++) {
+    const head = ['ID', pick() || 'hw', 'hw2'];
+    const rows = [head]; for (let i = 1; i <= 4; i++) rows.push([rnd() < 0.8 ? String(i) : pick(), pick(), pick()]);
+    const canvas = [['Student', 'ID'], ['    Points Possible', '']]; for (let i = 1; i <= 4; i++) canvas.push([pick() || 'S' + i, String(i)]);
+    let st, r;
+    assert.doesNotThrow(() => {
+      st = tiny([part('HW', GB.makeTable(rows, 1).headers[1], 60), part('H2', 'hw2', 40), { id: 'F', name: 'F', type: 'formula', formula: rnd() < 0.5 ? pick() : 'max(HW, H2)', weight: 0 }], rows, canvas);
+      r = GB.compute(st); GB.buildCanvasCSV(st, r); GB.buildResultsCSV(st, r);
+    }, 'round ' + n);
+    r.students.forEach(s => { if (s.percent != null) assert.ok(Number.isFinite(s.percent), 'round ' + n + ' gave ' + s.percent); });
+  }
 });
 
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');
