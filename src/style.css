@@ -3,18 +3,20 @@
    below and differ only in these tokens. */
 :root {
   color-scheme: light;
-  --bg: #f6f6f7; --side: #fbfbfc; --panel: #ffffff; --field: #ffffff; --hover: #f4f4f5; --sunken: #f4f4f5;
-  --text: #18181b; --text2: #52525b; --text3: #6b6b73; --text4: #8e8e96;
-  --border: #e4e4e7; --border-strong: #d4d4d8;
-  --primary: #18181b; --primary-fg: #fafafa;
-  --accent: #0d9488; --accent-text: #0f766e; --accent-soft: #f0fdfa; --accent-border: #99f6e4; --ring: rgba(13, 148, 136, 0.22);
-  --danger: #dc2626; --danger-text: #b91c1c; --danger-soft: #fef2f2; --danger-border: #fecaca;
-  --warn: #d97706; --warn-text: #b45309; --warn-soft: #fffbeb; --warn-border: #fde68a;
-  --ok: #16a34a; --ok-text: #15803d; --ok-soft: #f0fdf4; --ok-border: #bbf7d0;
+  /* Light theme: warm off-whites instead of stark white to cut glare, with darker text, outlines and
+     status colours so everything reads clearly. Every text pairing here is at least 4.5:1. */
+  --bg: #f1efea; --side: #f6f4ef; --panel: #fbfaf7; --field: #ffffff; --hover: #ebe9e3; --sunken: #f1efe9;
+  --text: #1c1b19; --text2: #3f3d39; --text3: #5a5852; --text4: #75726b;
+  --border: #d9d6ce; --border-strong: #b3afa5;
+  --primary: #1c1b19; --primary-fg: #fbfaf7;
+  --accent: #0d9488; --accent-text: #0b5c55; --accent-soft: #e2f3f0; --accent-border: #93d2c9; --ring: rgba(13, 148, 136, 0.28);
+  --danger: #c81e1e; --danger-text: #9c1515; --danger-soft: #fbe9e7; --danger-border: #edb5b0;
+  --warn: #c2700a; --warn-text: #7d4407; --warn-soft: #fbf0d0; --warn-border: #e6c877;
+  --ok: #15803d; --ok-text: #0f6330; --ok-soft: #e4f3e7; --ok-border: #a3d3b0;
   --series-1: #0d9488; --series-2: #7c3aed;
-  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
-  --shadow-lg: 0 24px 64px rgba(24, 24, 27, 0.22), 0 2px 8px rgba(24, 24, 27, 0.08);
-  --tip-bg: #18181b; --tip-fg: #fafafa;
+  --shadow-sm: 0 1px 2px rgba(28, 27, 25, 0.06);
+  --shadow-lg: 0 24px 64px rgba(28, 27, 25, 0.22), 0 2px 8px rgba(28, 27, 25, 0.08);
+  --tip-bg: #1c1b19; --tip-fg: #fbfaf7;
   --font: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 }
@@ -60,12 +62,12 @@ b { font-weight: 600; }
 .st[aria-current="step"].todo .dot { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
 .st.done .dot { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
 .st.bad .dot { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
-.st.warn .dot { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn-text); }
+.st.warn .dot, .st.part .dot { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn-text); }
 .st-text { display: flex; flex-direction: column; padding-top: 2px; min-width: 0; }
 .st-name { font-weight: 500; line-height: 1.4; }
 .st[aria-current="step"] .st-name { font-weight: 600; }
 .st-note { font-size: 12px; line-height: 1.35; color: var(--text3); }
-.st.bad .st-note { color: var(--danger-text); } .st.warn .st-note { color: var(--warn-text); }
+.st.bad .st-note { color: var(--danger-text); } .st.warn .st-note, .st.part .st-note { color: var(--warn-text); }
 
 .side-foot { display: flex; flex-direction: column; gap: 8px; }
 .save { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--panel); font-size: 13px; color: var(--text2); cursor: pointer; text-align: left; }

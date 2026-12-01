@@ -4,7 +4,7 @@ A single web page that turns Gradescope exports (and any attendance or sign-in s
 
 It replaces the usual end-of-term spreadsheet full of `VLOOKUP`s: you drop your files in, describe how the grade is built, check the class on one screen, and download the Canvas file.
 
-![Review step showing class statistics and the grade curve](docs/review.jpg)
+![Review step showing class statistics and the grade curve](docs/review.png)
 
 ## Privacy
 

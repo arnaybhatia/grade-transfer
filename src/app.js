@@ -330,6 +330,7 @@
     block: s => sym('<circle cx="10" cy="10" r="9"/><rect class="g" x="9" y="4.8" width="2" height="6.8" rx="1"/><circle class="g" cx="10" cy="14.3" r="1.2"/>', 'red', s),
     warn: s => sym('<path d="M10 1.6c.75 0 1.4.4 1.78 1.05l6.9 12.1c.75 1.3-.2 2.95-1.78 2.95H3.1c-1.58 0-2.53-1.65-1.78-2.95l6.9-12.1C8.6 2 9.25 1.6 10 1.6z"/><rect class="g" x="9" y="6.6" width="2" height="5.8" rx="1"/><circle class="g" cx="10" cy="14.7" r="1.15"/>', 'orange', s),
     info: s => sym('<circle cx="10" cy="10" r="9"/><circle class="g" cx="10" cy="5.9" r="1.2"/><rect class="g" x="9" y="8.5" width="2" height="6.6" rx="1"/>', 'gray', s),
+    part: s => sym('<circle cx="10" cy="10" r="9"/><circle class="g" cx="6" cy="10" r="1.4"/><circle class="g" cx="10" cy="10" r="1.4"/><circle class="g" cx="14" cy="10" r="1.4"/>', 'orange', s),
     good: s => sym('<circle cx="10" cy="10" r="9"/><path class="s" d="M5.9 10.4l2.8 2.8 5.5-6.1"/>', 'green', s)
   };
   const ICON = { block: [SYM.block(), 'Needs an answer'], warn: [SYM.warn(), 'Please confirm'], info: [SYM.info(), 'For your information'] };
@@ -371,7 +372,11 @@
       let state = 'todo', note = '', dot = String(n + 1);
       if (b) { state = 'bad'; note = b + ' to answer'; dot = '!'; }
       else if (w) { state = 'warn'; note = w + ' to confirm'; dot = '!'; }
-      else if (S.roster && (id !== 'export' || S.res.ready || S.res.readyExceptNotDone)) { state = 'done'; dot = CHECK; }
+      else if (S.roster && S.res.notDone && S.res.notDone.length && (id === 'files' || (id === 'export' && S.res.readyExceptNotDone))) {
+        state = 'part'; dot = '\u2026';
+        note = id === 'files' ? plural(S.res.notDone.length, 'file') + ' not done yet' : 'not everything is done';
+      }
+      else if (S.roster && (id !== 'export' || S.res.ready)) { state = 'done'; dot = CHECK; }
       return '<button class="st ' + state + '" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="dot">' + dot +
         '</span><span class="st-text"><span class="st-name">' + label + '</span>' + (note ? '<span class="st-note">' + note + '</span>' : '') + '</span></button>';
     }).join('');
@@ -819,7 +824,7 @@
     if (!S.roster) return h + issuesFor('roster');
     h += openQuestions('review');
     if (S.res.ready) h += '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
-    else if (S.res.readyExceptNotDone) h += '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Ready so far</div><div class="title">Everything that can be finished is finished.</div>' +
+    else if (S.res.readyExceptNotDone) h += '<div class="issue warn"><div class="ico">' + SYM.part() + '</div><div><div class="kind">Ready so far, not everything is done</div><div class="title">Everything that can be finished is finished.</div>' +
       '<div class="detail">Still not done: ' + esc(S.res.notDone.join(', ')) + '. Those parts are left as placeholders, and letter grades wait for them.</div></div></div>';
     const notes = S.res.issues.filter(x => x.level === 'info');
     if (notes.length) h += '<details class="card nums" style="margin-top:0"><summary>' + plural(notes.length, 'note') + ' about the data (nothing you have to do)</summary><div class="mt">' + notes.map(x => issueHtml(x, 'review')).join('') + '</div></details>';
@@ -912,7 +917,7 @@
   function colStatus(n) {
     const c = n >= 0 && S.res.columns ? S.res.columns[n] : null;
     if (!c) return '';
-    if (c.pending) return '<span class="pill" data-tip="' + esc(c.waiting.join('\n')) + '">Not done yet</span>';
+    if (c.pending) return '<span class="pill warn" data-tip="' + esc(c.waiting.join('\n')) + '">Not done yet</span>';
     return c.ready ? '<span class="pill ok">Ready</span>' : '<span class="pill warn" data-tip="' + esc(c.waiting.slice(0, 6).join('\n')) + '">Waiting</span>';
   }
 
@@ -983,7 +988,7 @@
     const view = VIEWS[S.step]();
     const at = STEPS.findIndex(x => x[0] === S.step);
     const open = S.res.issues.filter(i => i.level !== 'info' && i.key !== 'no-roster').length;
-    const status = !S.roster ? '' : S.res.ready ? '<span class="pill ok">Ready to send</span>' : (!open && S.res.readyExceptNotDone) ? '<span class="pill ok">Ready, except what is not done yet</span>' : open ? '<span class="pill ' + (S.res.blocking ? 'bad' : 'warn') + '">' + plural(open, 'open question') + '</span>' : '';
+    const status = !S.roster ? '' : S.res.ready ? '<span class="pill ok">Ready to send</span>' : (!open && S.res.readyExceptNotDone) ? '<span class="pill warn">Ready, except what is not done yet</span>' : open ? '<span class="pill ' + (S.res.blocking ? 'bad' : 'warn') + '">' + plural(open, 'open question') + '</span>' : '';
     $('#head').innerHTML = '<div><div class="eyebrow">Step ' + (at + 1) + ' of ' + STEPS.length + '</div><h1>' + esc(S.ui.head.title) + '</h1><p>' + S.ui.head.lead + '</p></div><div class="ph-side">' + status + '</div>';
     $('#main').innerHTML = back + view;
     $('#foot').innerHTML = (at > 0 ? btn('Back', 'go', { step: STEPS[at - 1][0] }) : '<span></span>') +
