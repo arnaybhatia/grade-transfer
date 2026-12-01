@@ -1908,6 +1908,45 @@ ol.how b { color: var(--text); }
     return out;
   }
 
+  /** Side-by-side proof of the matching: what the file says next to the Canvas student it was linked to. */
+  function matchSample(slot, f, lk) {
+    const t = f.table, keyCols = slot.keyHeaders.map(h => t.headers.indexOf(h));
+    const lower = t.headers.map(x => x.trim().toLowerCase());
+    const fi = lower.indexOf('first name'), li = lower.indexOf('last name');
+    const ni = ['name', 'full name', 'student', 'student name'].map(n => lower.indexOf(n)).filter(i => i >= 0)[0];
+    const byName = slot.keyField === 'name';
+    const hasName = !byName && ((fi >= 0 && li >= 0) || ni != null);
+    const fileName = r => (fi >= 0 && li >= 0 ? (t.body[r][fi] + ' ' + t.body[r][li]).trim() : ni != null ? t.body[r][ni] : '');
+    const canvasVal = st => (byName ? st.name : st.ids[slot.keyField]);
+    const pairs = [];
+    lk.rowsByStudent.forEach((rows, sIdx) => rows.forEach(r => pairs.push({ r, st: S.roster.students[sIdx] })));
+    if (!pairs.length) return '';
+    pairs.sort((a, b) => a.r - b.r);
+    pairs.forEach(x => {
+      x.key = GB.keyValue(t, x.r, keyCols);
+      x.hand = f.manual[x.r] != null;
+      x.exact = GB.keyVariants(x.key, byName)[0] === GB.keyVariants(canvasVal(x.st), byName)[0];
+      x.differs = hasName && !!fileName(x.r) && GB.normName(fileName(x.r)) !== GB.normName(x.st.name);
+    });
+    const odd = pairs.filter(x => x.differs || x.hand || !x.exact);
+    const all = S.ui.matchAll === slot.id;
+    const shown = all ? odd.concat(pairs.filter(x => odd.indexOf(x) < 0)) : odd.slice(0, 4).concat(pairs.filter(x => odd.indexOf(x) < 0).slice(0, Math.max(2, 6 - Math.min(4, odd.length))));
+    const field = (GB.ROSTER_FIELDS.find(x => x[0] === slot.keyField) || ['', ''])[1];
+    const nDiff = pairs.filter(x => x.differs).length;
+    let h = '<h4>Check the matching</h4><p class="small muted" style="margin-bottom:8px">Each line is a row of this file next to the Canvas student it was linked to.' +
+      (nDiff ? ' <b>' + plural(nDiff, 'row') + '</b> ' + (nDiff === 1 ? 'has' : 'have') + ' a different name in this file than in Canvas, shown first. That is often a preferred name, but look.' : hasName ? ' Every name in this file agrees with Canvas.' : '') + '</p>' +
+      '<div class="scroll' + (all ? ' tall' : '') + '" data-keep="match-' + esc(slot.id) + '"><table><thead><tr><th>Row</th><th>This file: ' + esc(slot.keyHeaders.join(' + ')) + '</th>' + (hasName ? '<th>This file: name</th>' : '') +
+      '<th></th><th>Canvas: ' + esc(field) + '</th>' + (byName ? '' : '<th>Canvas: student</th>') + '<th></th></tr></thead><tbody>';
+    shown.forEach(x => {
+      h += '<tr><td class="n">' + t.rowNos[x.r] + '</td><td>' + esc(x.key) + '</td>' + (hasName ? '<td>' + esc(fileName(x.r)) + '</td>' : '') + '<td class="muted" aria-hidden="true">→</td><td>' + esc(canvasVal(x.st)) + '</td>' +
+        (byName ? '' : '<td>' + esc(x.st.name) + '</td>') + '<td>' + (x.hand ? '<span class="tag">matched by hand</span>' : '') + (!x.hand && !x.exact ? '<span class="tag">close match</span>' : '') +
+        (x.differs ? '<span class="tag near">name differs</span>' : '') + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+    if (pairs.length > shown.length || all) h += '<div class="small mt">' + btn(all ? 'Show fewer' : 'Show all ' + pairs.length + ' matches', 'matchAll', { slot: slot.id }, 'ghost') + '</div>';
+    return h;
+  }
+
   function slotCard(slot, i) {
     const f = S.files[slot.id], lk = S.res.links[slot.id], users = usedBy(slot.id);
     let h = '<div class="card"><div class="row">' + field('What this file is', inp('scheme.slots.' + i + '.label', slot.label), 'grow') +
@@ -1939,6 +1978,8 @@ ol.how b { color: var(--text); }
     h += '<p class="small mt"><b>' + lk.matchedRows + ' of ' + t.body.length + '</b> rows matched a student' +
       (lk.viaLoose ? ' (' + lk.viaLoose + ' by the part before the @)' : '') + (lk.viaManual ? ' (' + lk.viaManual + ' by hand)' : '') +
       (lk.ignored.length ? ' · ' + plural(lk.ignored.length, 'row') + ' marked as not in this class ' + btn('Undo', 'unignore', { slot: slot.id }, 'ghost') : '') + '</p>';
+
+    h += matchSample(slot, f, lk);
 
     if (lk.unmatched.length) {
       const free = lk.missing.map(x => S.roster.students[x]).sort((a, b) => a.name.localeCompare(b.name));
@@ -2431,6 +2472,7 @@ ol.how b { color: var(--text); }
       applyTheme();
     },
     dismissRestored: () => { S.restoredAt = null; render(); },
+    matchAll: d => { S.ui.matchAll = S.ui.matchAll === d.slot ? null : d.slot; render(); },
     eraseDamaged: () => { eraseSaved(); $('#dlg').close(); },
     saveInfo: () => dialog('Your work is saved as you go',
       '<p>' + (S.save.on ? 'The files you open and every answer you give are saved in this browser, on this computer. Close the page and open it again later, and you carry on where you stopped.' : 'Autosave is off. If you close the page, the files you opened and your answers are gone.') + '</p>' +
