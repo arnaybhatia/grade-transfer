@@ -40,7 +40,6 @@ All data in this repository, including the built-in sample class and the screens
 A Canvas column is only downloadable once every open question that touches it is answered. The page stops and asks when:
 
 - rows in a score file match nobody in Canvas (usually students who dropped): match each one by hand or mark it as not in the class
-- a Canvas student has no row in a score file: count as zero, or leave the student out of the upload
 - a student appears more than once in a file: use the first row, the last, the highest, or the sum
 - a score cell is not a number (for example `EX`): fix the file or count it as zero
 - a file does not say what a column is out of
@@ -58,7 +57,8 @@ A value that cannot be fully worked out is never written to the Canvas file.
 You do not need everything before you can use it. If the final exam has not happened, or a bonus sheet is not ready:
 
 - Every part that can be worked out is worked out. Parts that depend on something missing wait, and say what they are waiting for.
-- On **Send to Canvas**, each column is marked **Ready** or **Waiting**. You can download a partial Canvas file with only the ready columns. Canvas leaves the other columns as they are, so you can upload homework now and the final later.
+- On **Send to Canvas**, each column is marked **Ready** or **Waiting**. The Canvas file always has every column; only the ready ones are filled in, and a waiting column keeps what Canvas already had. So you can upload homework now and the final later.
+- If a file does not exist yet (the final has not happened), one click counts it as 0 for now, so every column fills in the way a spreadsheet with an empty final would. Undo it when the file arrives.
 - **Review** shows the grade so far: the available parts re-scaled to 100, with how much of the grade that covers. No letter is given until the grade is complete.
 - An open question only holds up the columns it affects. An unanswered bonus question does not block the homework column.
 
@@ -110,7 +110,15 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 
 ## The Canvas file
 
-The download keeps the `Student`, `ID`, `SIS User ID`, `SIS Login ID` and `Section` cells exactly as Canvas exported them, keeps the `Points Possible` row, and includes only the columns you mapped. Columns left alone and Canvas's read-only totals are not in the file, so Canvas does not touch them.
+The download is your Canvas export with data added. It has every column and every row of the export, in the same order, and only the grade cells you mapped are filled in. The Manual Posting and Points Possible rows, the read-only totals, the override columns, columns you did not map, and students you left out are exactly as Canvas wrote them. A column that is new to Canvas is added at the far right.
+
+What counts as 0:
+
+- a blank score cell, or one that only holds a dash (`-`, `--`, `—`), which is how some exports show nothing submitted
+- a Canvas student who has no row in a score file (reported as a note, with the option to leave them out instead)
+- a whole file you chose to count as 0 for now
+
+Those are written to the file as `0`, not left blank. A cell that holds something else that is not a number is never guessed at: it blocks until you fix it or confirm it as 0.
 
 When importing (Grades, Import), Canvas shows every change before saving and marks grades that would go down in red. Read that screen. Letters import only into a column whose "Display Grade as" is Letter Grade and only if they are in that column's grading scheme. A column name Canvas does not recognise is offered as a new assignment.
 

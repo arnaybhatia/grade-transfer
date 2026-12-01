@@ -148,12 +148,12 @@ test('questions: every unknown blocks until answered', () => {
   const { st } = sampleState();
   let res = GB.compute(st);
   const keysOf = lvl => res.issues.filter(i => i.level === lvl).map(i => i.key).sort();
-  assert.deepStrictEqual(keysOf('block'), ['bump-lowest', 'missing:final', 'missing:gs', 'unmatched:gs', 'unmatched:jam'].sort());
+  assert.deepStrictEqual(keysOf('block'), ['bump-lowest', 'unmatched:gs', 'unmatched:jam'].sort());
+  assert.ok(keysOf('info').indexOf('missing:gs') >= 0 && keysOf('info').indexOf('missing:final') >= 0, 'a student with no row is counted as zero and reported');
   assert.ok(!res.ready);
   // answer them
   res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
   res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
-  st.scheme.slots[0].missingPolicy = 'zero'; st.scheme.slots[1].missingPolicy = 'zero';
   res = GB.compute(st);
   assert.deepStrictEqual(keysOf('block'), ['bump-lowest'], 'now it asks about lifting the lowest letter');
   assert.deepStrictEqual(keysOf('warn'), ['eletter:course letter (with bonus) (1008)', 'test-student']);
@@ -329,40 +329,63 @@ test('count bonus: once per event when asked', () => {
   close(GB.compute(st).students[0].bonus.total, 8);
 });
 
-test('export: Canvas file keeps identity cells byte for byte and skips left-out students', () => {
+test('export: the Canvas file is the Canvas export with only the mapped grade cells changed', () => {
   const { st, res, d } = readySample();
   const ex = GB.buildCanvasCSV(st, res);
   const rows = GB.parseDelimited(ex.csv).rows;
-  assert.deepStrictEqual(rows[0], ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', 'Homework (30%) (1001)', 'Best of midterms (15%) (1003)', 'Course grade (percentage) (1006)', 'Course letter (with bonus) (1008)']);
-  assert.deepStrictEqual(rows[1].slice(5), ['Manual Posting', 'Manual Posting', 'Manual Posting', 'Manual Posting']);
-  assert.deepStrictEqual(rows[2], ['    Points Possible', '', '', '', '', '30', '15', '100', '0']);
-  assert.strictEqual(rows.length, 3 + 72); assert.strictEqual(ex.count, 72); assert.deepStrictEqual(ex.skipped, []);
-  rows.slice(3).forEach((r, i) => {
-    assert.deepStrictEqual(r.slice(0, 5), [d.canvas[3 + i][0], d.canvas[3 + i][1], d.canvas[3 + i][2], d.canvas[3 + i][3], d.canvas[3 + i][5]]);
-    assert.ok(/^\d+(\.\d{1,2})?$/.test(r[5]) && /^\d+(\.\d{1,2})?$/.test(r[7]), 'plain numbers: ' + r[5] + ' ' + r[7]);
-    assert.strictEqual(r[8], res.students[i].finalLetter);
-    close(Number(r[5]), Number(GB.fmt(res.students[i].comps.HW.value * 30, 2)));
+  const mapped = [6, 8, 11, 13];                       // Homework, Best of midterms, Course grade %, Letter with bonus
+  assert.strictEqual(rows.length, d.canvas.length, 'same number of rows');
+  assert.deepStrictEqual(rows[0], d.canvas[0], 'same columns in the same order');
+  assert.deepStrictEqual(rows[1], d.canvas[1], 'posting row untouched');
+  assert.deepStrictEqual(rows[2], d.canvas[2], 'points row untouched');
+  let changed = 0;
+  rows.forEach((row, r) => {
+    assert.strictEqual(row.length, d.canvas[r].length, 'row ' + r + ' keeps its width');
+    row.forEach((cell, c) => {
+      if (cell === d.canvas[r][c]) return;
+      changed++;
+      assert.ok(r >= 3 && r < 3 + 72 && mapped.indexOf(c) >= 0, 'only mapped grade cells of included students may change: row ' + r + ' column ' + c);
+    });
   });
-  assert.ok(!rows.some(r => r[0] === 'Student, Test'));
+  assert.strictEqual(changed, 72 * 4, 'every included student gets exactly the four mapped cells');
+  assert.deepStrictEqual(rows[3 + 72], d.canvas[3 + 72], 'the Canvas test student row is exactly as it was');
+  assert.strictEqual(ex.count, 72); assert.deepStrictEqual(ex.skipped, []);
+  rows.slice(3, 75).forEach((r, i) => {
+    assert.ok(/^\d+(\.\d{1,2})?$/.test(r[6]) && /^\d+(\.\d{1,2})?$/.test(r[11]), 'plain numbers: ' + r[6] + ' ' + r[11]);
+    assert.strictEqual(r[13], res.students[i].finalLetter);
+    close(Number(r[6]), Number(GB.fmt(res.students[i].comps.HW.value * 30, 2)));
+    close(Number(r[11]), Number(GB.fmt(res.students[i].percent, 2)));
+  });
   const rec = GB.parseDelimited(GB.buildResultsCSV(st, res)).rows;
   assert.strictEqual(rec.length, 1 + 73);
 });
 
-test('export: columns follow the Canvas order however they were mapped, new columns last', () => {
-  const { st, res } = readySample();
+test('export: new columns go at the far right, however the columns were mapped', () => {
+  const { st } = readySample();
   st.scheme.export.reverse();
   st.scheme.export.unshift({ name: 'Bonus points', isNew: true, c: null, kind: 'bonus' });
-  const head = GB.parseDelimited(GB.buildCanvasCSV(st, GB.compute(st)).csv).rows[0];
-  assert.deepStrictEqual(head.slice(5), ['Homework (30%) (1001)', 'Best of midterms (15%) (1003)', 'Course grade (percentage) (1006)', 'Course letter (with bonus) (1008)', 'Bonus points']);
+  const d = GB.sampleData();
+  const rows = GB.parseDelimited(GB.buildCanvasCSV(st, GB.compute(st)).csv).rows;
+  const last = rows[0].length - 1;
+  assert.deepStrictEqual(rows[0], d.canvas[0].concat(['Bonus points']));
+  assert.strictEqual(rows[2][last], '', 'a bonus column has no points possible');
+  assert.ok(/^\d+(\.\d+)?$/.test(rows[3][last]));
+  assert.strictEqual(rows[3 + 72][last], '', 'nothing is written for the left-out test student');
 });
 
-test('export: a student with an unknown value is never written', () => {
+test('export: a value that cannot be worked out is never written, the cell stays as Canvas had it', () => {
   const { st } = readySample();
-  st.scheme.slots[0].missingPolicy = null;
+  const col = st.files.gs.table.headers.indexOf('hw03');
+  const row = GB.compute(st).links.gs.rowsByStudent.get(4)[0];
+  st.files.gs.table.body[row][col] = 'see me';              // not a number, and not confirmed as zero
   const res = GB.compute(st);
-  assert.ok(!res.ready);
+  assert.ok(!res.ready && res.students[4].comps.HW.value === null);
   const ex = GB.buildCanvasCSV(st, res);
-  assert.deepStrictEqual(ex.skipped, [9]); assert.strictEqual(ex.count, 71);
+  assert.deepStrictEqual(ex.skipped, [4]); assert.strictEqual(ex.count, 71);
+  const rows = GB.parseDelimited(ex.csv).rows;
+  assert.strictEqual(rows[3 + 4][6], '', 'the homework cell is left as it was');
+  assert.strictEqual(rows[3 + 4][11], '', 'and so is the course grade that depends on it');
+  assert.ok(rows[3 + 5][6] !== '' && rows[3 + 5][11] !== '', 'other students are still written');
 });
 
 /* ---------- partial results: what can be worked out is worked out ---------- */
@@ -387,9 +410,24 @@ test('partial: without the final exam file, the other parts and their columns ar
   assert.ok(res.columns[1].waiting.some(w => /final exam/i.test(w)), JSON.stringify(res.columns[1].waiting));
   const up = GB.buildCanvasCSV(st, res, res.readyColumns);
   const rows = GB.parseDelimited(up.csv).rows;
-  assert.deepStrictEqual(rows[0], ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', 'Homework (30%) (1001)']);
+  assert.deepStrictEqual(rows[0], GB.sampleData().canvas[0], 'every Canvas column is still there');
   assert.strictEqual(up.count, 72); assert.deepStrictEqual(up.skipped, []);
-  rows.slice(3).forEach((r, i) => close(Number(r[5]), Number(GB.fmt(res.students[i].comps.HW.value * 30, 2))));
+  rows.slice(3, 75).forEach((r, i) => {
+    close(Number(r[6]), Number(GB.fmt(res.students[i].comps.HW.value * 30, 2)));
+    assert.strictEqual(r[8] + r[11] + r[13], '', 'columns that are waiting keep what Canvas had');
+  });
+  // counting the missing final as 0 fills every column, the way a spreadsheet with an empty final would
+  st.scheme.slots[1].absentPolicy = 'zero'; st.scheme.acks['eletter:course letter (with bonus) (1008)'] = true;
+  const z = GB.compute(st);
+  assert.ok(z.ready && z.gradeOk, JSON.stringify(z.issues.filter(i => i.level !== 'info').map(i => i.key)));
+  assert.ok(z.issues.some(i => i.key === 'absent:final' && i.level === 'info'));
+  assert.deepStrictEqual(z.columns.map(c => c.ready), [true, true, true, true]);
+  const zs = z.students[1];
+  assert.strictEqual(zs.comps.FINAL.value, 0);
+  close(zs.comps.BEST.value, Math.max(zs.comps.MT1.value, zs.comps.MT2.value / 2));
+  close(zs.percent, 30 * zs.comps.HW.value + 15 * zs.comps.BEST.value + 25 * zs.comps.MT2.value);
+  const zrows = GB.parseDelimited(GB.buildCanvasCSV(st, z, z.readyColumns).csv).rows;
+  assert.ok(zrows.slice(3, 75).every(r => r[6] !== '' && r[8] !== '' && r[11] !== '' && r[13] !== ''), 'all four mapped columns are filled');
   // adding the final back completes everything, and the partial numbers did not change
   const hwBefore = s.comps.HW.value;
   const full = readySample().res;
@@ -458,6 +496,22 @@ function tiny(comps, sheet, canvas) {
 const part = (id, h, weight, max) => ({ id, name: id, type: 'columns', slot: 's1', cols: [{ h, max: max === undefined ? 10 : max }], weight, drop: 0, denom: null });
 const blocksOf = r => r.issues.filter(i => i.level === 'block').map(i => i.key).sort();
 const warnsOf = r => r.issues.filter(i => i.level === 'warn').map(i => i.key).sort();
+
+test('zero rules: a blank, a dash and a student with no row all count as 0', () => {
+  const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw', 'hw - Max Points'], ['1', '-', '10'], ['2', '—', '10'], ['3', '', '10'], ['4', '7', '10'], ['5', '--', '10']],
+    [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2'], ['Three, S', '3'], ['Four, S', '4'], ['Five, S', '5'], ['Six, S', '6']]);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), [], 'nothing blocks');
+  assert.deepStrictEqual(r.students.map(x => x.percent), [0, 0, 0, 70, 0, 0]);
+  assert.ok(r.issues.some(i => i.key === 'missing:s1' && i.level === 'info' && i.students.length === 1), 'the student with no row is reported');
+  assert.ok(/counted as zero/.test(r.students[5].comps.HW.note));
+  assert.ok(r.ready);
+  const rows = GB.parseDelimited(GB.buildCanvasCSV(st, r).csv).rows;
+  assert.deepStrictEqual(rows.slice(2).map(x => x[2]), ['0', '0', '0', '70', '0', '0'], 'they are written as 0, not left blank');
+  // but text that only looks a bit like a dash is still not a number
+  const st2 = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '-x'], ['2', '7']]);
+  assert.deepStrictEqual(blocksOf(GB.compute(st2)), ['bad:s1:hw']);
+});
 
 test('hostile: numbers that overflow are not numbers', () => {
   ['1e999', '-1e999', '9'.repeat(400), '1e309'].forEach(s => assert.ok(Number.isNaN(GB.num(s)), s.slice(0, 12)));

@@ -51,7 +51,7 @@
     sc.rounding = Object.assign(b.rounding, o.rounding || {});
     sc.export = Array.isArray(o.export) ? o.export : [];
     sc.acks = {};                                   // confirmations belong to one set of files
-    sc.slots.forEach(s => { s.missingPolicy = null; if (s.headerRow === undefined) s.headerRow = null; });
+    sc.slots.forEach(s => { s.missingPolicy = null; s.absentPolicy = null; if (s.headerRow === undefined) s.headerRow = null; });
     sc.export.forEach(e => { if (!e.isNew) e.c = null; });
     return sc;
   }
@@ -375,8 +375,9 @@
     const a = [];
     if (is.level === 'warn') a.push(btn('Confirm', 'ack', { key: is.key }, 'primary'));
     if (pre === 'unmatched') a.push(btn('Mark all ' + is.rows.length + ' as not in this class', 'ignoreAll', { slot: is.slot }));
-    if (pre === 'missing' && is.level === 'block') a.push(btn('Count their scores as zero', 'missingZero', { slot: is.slot }, 'primary'), btn('Leave them out of the upload', 'excludeMissing', { slot: is.slot }));
-    if (pre === 'missing' && is.level === 'info') a.push(btn('Undo', 'missingUndo', { slot: is.slot }));
+    if (pre === 'missing') a.push(btn('Leave them out of the upload instead', 'excludeMissing', { slot: is.slot }));
+    if (pre === 'nofile') a.push(btn('Count it as 0 for now', 'absentZero', { slot: is.slot }, 'primary'));
+    if (pre === 'absent') a.push(btn('Undo', 'absentUndo', { slot: is.slot }));
     if (pre === 'bad' && is.ackable) a.push(btn('Count those cells as zero', 'ack', { key: is.key }));
     if (is.key === 'bump-lowest') a.push(btn('Yes, lift it', 'bumpLowest', { v: '1' }, 'primary'), btn('No, it stays', 'bumpLowest', { v: '0' }));
     if (is.key === 'test-student') a.push(btn('Leave it out', 'excludeTest'));
@@ -973,18 +974,25 @@
     const readyIdx = S.res.readyColumns || [];
     const ex = readyIdx.length ? GB.buildCanvasCSV(stateForEngine(), S.res, readyIdx) : null;
     const partial = readyIdx.length > 0 && readyIdx.length < mappedIdx.length;
-    h += '<div class="card"><h3>The Canvas file</h3>';
-    if (!mappedIdx.length) h += '<p class="muted">Map at least one column to see the file.</p>';
-    else if (!ex) h += '<p>No column is ready yet. Hover over a Waiting label above to see what that column needs.</p>';
+    h += '<div class="card"><h3>The Canvas file</h3><p class="muted">It is your Canvas export with data added: every column and every row, in the same order. Only the grade cells of the ready columns are filled in. ' +
+      'The posting and points rows, the read-only totals, the override columns and anything you did not map stay exactly as Canvas exported them.</p>';
+    if (!mappedIdx.length) h += '<p class="mt">Map at least one column to see the file.</p>';
+    else if (!ex) h += '<p class="mt">No column is ready yet. Hover over a Waiting label above to see what that column needs.</p>';
     else {
-      h += '<p><b>' + plural(ex.count, 'student') + '</b> will be updated in ' + (partial ? '<b>' + readyIdx.length + ' of ' + mappedIdx.length + '</b> columns.' : plural(readyIdx.length, 'column') + '.') + '</p>';
-      if (partial) h += '<div class="issue info mt"><div class="ico">' + SYM.info() + '</div><div><div class="kind">Partial file</div><div class="title">' + plural(mappedIdx.length - readyIdx.length, 'column') +
-        ' left out for now</div><div class="detail">Canvas keeps whatever it already has in a column that is not in the file, so you can upload the ready columns now and the rest later. Left out: ' +
-        esc(mappedIdx.filter(n => readyIdx.indexOf(n) < 0).map(n => (S.roster.assignments.find(a => a.c === sc.export[n].c) || { name: sc.export[n].name }).name + ' (' + ((S.res.columns[n] && S.res.columns[n].waiting[0]) || 'waiting') + ')').join('; ')) + '</div></div></div>';
-      h += '<div class="scroll mt"><table><tbody>' + ex.rows.slice(0, 8).map((r, i) => '<tr>' + r.map(c => (i === 0 ? '<th>' : '<td>') + esc(c) + (i === 0 ? '</th>' : '</td>')).join('') + '</tr>').join('') + '</tbody></table></div>' +
-        (ex.rows.length > 8 ? '<p class="small muted">First rows shown. ' + (ex.rows.length - 8) + ' more in the file.</p>' : '');
+      h += '<p class="mt"><b>' + plural(ex.count, 'student') + '</b> get values in ' + (partial ? '<b>' + readyIdx.length + ' of ' + mappedIdx.length + '</b> mapped columns.' : plural(readyIdx.length, 'column') + '.') + '</p>';
+      if (partial) {
+        const noFile = S.res.issues.filter(i => i.key.indexOf('nofile:') === 0);
+        h += '<div class="issue info mt"><div class="ico">' + SYM.info() + '</div><div><div class="kind">Some columns are waiting</div><div class="title">' + plural(mappedIdx.length - readyIdx.length, 'column') +
+          ' will keep what Canvas already has</div><div class="detail">Waiting: ' +
+          esc(mappedIdx.filter(n => readyIdx.indexOf(n) < 0).map(n => (S.roster.assignments.find(a => a.c === sc.export[n].c) || { name: sc.export[n].name }).name + ' (' + ((S.res.columns[n] && S.res.columns[n].waiting[0]) || 'waiting') + ')').join('; ')) +
+          (noFile.length ? '. If a file does not exist yet, you can count it as 0 so these columns fill in.' : '.') + '</div>' +
+          (noFile.length ? '<div class="acts">' + btn('Count the missing ' + (noFile.length === 1 ? 'file' : 'files') + ' as 0', 'absentZeroAll') + '</div>' : '') + '</div></div>';
+      }
+      h += '<div class="scroll mt"><table><tbody>' + ex.rows.slice(0, 8).map((r, i) => '<tr>' + r.map((c, k) => (i === 0 ? '<th>' : '<td' + (ex.written.indexOf(k) >= 0 && i > S.roster.metaRows.length ? ' class="n"><b' : '') + '>') + esc(c) +
+        (i === 0 ? '</th>' : (ex.written.indexOf(k) >= 0 && i > S.roster.metaRows.length ? '</b>' : '') + '</td>')).join('') + '</tr>').join('') + '</tbody></table></div>' +
+        '<p class="small muted">' + (ex.rows.length > 8 ? 'First rows shown, ' + (ex.rows.length - 8) + ' more in the file. ' : '') + 'Values this page filled in are in bold.</p>';
     }
-    h += '<div class="row mt"><button class="btn primary big" data-act="dlCanvas"' + (ex ? '' : ' disabled') + '>' + (partial ? 'Download a partial Canvas file' : 'Download the Canvas file') + '</button></div></div>';
+    h += '<div class="row mt"><button class="btn primary big" data-act="dlCanvas"' + (ex ? '' : ' disabled') + '>Download the Canvas file</button></div></div>';
     h += '<div class="card"><h3>Your own copy of the results</h3><p class="muted">Every number this page worked out, one row per student, plus a summary of the setup. It works with partial results too. This is for your records: Canvas cannot import it.</p><div class="row mt">' +
       '<button class="btn big" data-act="dlExcel"' + (S.res.students.length ? '' : ' disabled') + '>Download as Excel (.xlsx)</button>' +
       '<button class="btn big" data-act="dlResults"' + (S.res.students.length ? '' : ' disabled') + '>Download as CSV</button></div></div>';
@@ -1109,13 +1117,16 @@
       accept(d.target, 'pasted cells', p.rows);
     },
     clearRoster: () => { S.rosterName = ''; S.rosterRows = null; S.rosterTable = null; S.roster = null; S.excluded = {}; S.scheme.acks = {}; refresh(); },
-    clearSlot: d => { delete S.files[d.slot]; slotOf(d.slot).missingPolicy = null; refresh(); },
+    clearSlot: d => { delete S.files[d.slot]; slotOf(d.slot).missingPolicy = null; slotOf(d.slot).absentPolicy = null; refresh(); },
     addSlot: () => { S.scheme.slots.push({ id: newId('s', S.scheme.slots), label: 'Another file', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null }); refresh(); },
     rmSlot: d => { const s = S.scheme.slots[Number(d.i)]; delete S.files[s.id]; S.scheme.slots.splice(Number(d.i), 1); refresh(); },
     ack: d => { S.scheme.acks[d.key] = true; refresh(); },
     ignoreAll: d => { const lk = S.res.links[d.slot]; lk.unmatched.forEach(r => { S.files[d.slot].manual[r] = -1; }); refresh(); },
     unignore: d => { const m = S.files[d.slot].manual; Object.keys(m).forEach(r => { if (m[r] < 0) delete m[r]; }); refresh(); },
     missingZero: d => { slotOf(d.slot).missingPolicy = 'zero'; refresh(); },
+    absentZero: d => { slotOf(d.slot).absentPolicy = 'zero'; refresh(); },
+    absentUndo: d => { slotOf(d.slot).absentPolicy = null; refresh(); },
+    absentZeroAll: () => { S.scheme.slots.forEach(x => { if (!S.files[x.id]) x.absentPolicy = 'zero'; }); refresh(); },
     missingUndo: d => { slotOf(d.slot).missingPolicy = null; refresh(); },
     excludeMissing: d => { S.res.links[d.slot].missing.forEach(i => { S.excluded[i] = true; }); refresh(); },
     excludeTest: () => { S.roster.students.forEach(s => { if (s.isTest) S.excluded[s.i] = true; }); refresh(); },
@@ -1148,8 +1159,7 @@
     dlCanvas: () => {
       const cols = S.res.readyColumns || [];
       if (!cols.length) return;
-      const all = cols.length === S.scheme.export.filter(e => e.kind && e.kind !== 'none').length;
-      download('canvas_upload_' + (all ? '' : 'partial_') + today() + '.csv', GB.buildCanvasCSV(stateForEngine(), S.res, cols).csv);
+      download('canvas_upload_' + today() + '.csv', GB.buildCanvasCSV(stateForEngine(), S.res, cols).csv);
     },
     dlResults: () => download('grade_results_' + today() + '.csv', GB.buildResultsCSV(stateForEngine(), S.res)),
     dlExcel: () => download('grade_results_' + today() + '.xlsx', GB.buildXlsx(GB.buildResultsWorkbook(stateForEngine(), S.res, new Date().toLocaleString())),

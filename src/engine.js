@@ -553,7 +553,9 @@
       const f = st.files[slot.id];
       const used = usedGraded[slot.id] || usedBonus[slot.id];
       if (!f) {
-        if (used) add('block', 'files', 'nofile:' + slot.id, 'Add the file for "' + slot.label + '"', 'Your setup uses scores from it.', { slot: slot.id });
+        if (used && slot.absentPolicy === 'zero') add('info', 'files', 'absent:' + slot.id, '"' + slot.label + '" is not added yet, so everything from it counts as 0',
+          'Every student gets 0 for the parts that use this file until you add it.', { slot: slot.id });
+        else if (used) add('block', 'files', 'nofile:' + slot.id, 'Add the file for "' + slot.label + '"', 'Your setup uses scores from it. If you do not have it yet, you can count it as 0 for now.', { slot: slot.id });
         return;
       }
       const headers = f.table.headers;
@@ -574,9 +576,8 @@
         'Usually students who dropped. Match each one to a student or mark it as not in the class.', { slot: slot.id, rows: lk.unmatched });
       const missingActive = lk.missing.filter(i => !st.excluded[i] && !roster.students[i].isTest);
       if (missingActive.length && usedGraded[slot.id]) {
-        if (slot.missingPolicy === 'zero') add('info', 'files', 'missing:' + slot.id, missingActive.length + ' student(s) have no row in "' + slot.label + '" and are counted as zero', '', { slot: slot.id, students: missingActive });
-        else add('block', 'files', 'missing:' + slot.id, missingActive.length + ' Canvas student(s) have no row in "' + slot.label + '"',
-          'Decide what that means: count their scores from this file as zero, or leave those students out of the upload.', { slot: slot.id, students: missingActive });
+        add('info', 'files', 'missing:' + slot.id, missingActive.length + ' student(s) have no row in "' + slot.label + '" and are counted as 0',
+          'Their scores from this file are 0. If they are not really in the class, leave them out of the upload instead.', { slot: slot.id, students: missingActive });
       }
       const dupActive = lk.dup.filter(i => !st.excluded[i]);
       const needsDupPolicy = usedGraded[slot.id] || sc.bonus.items.some(b => b.slot === slot.id && b.type !== 'count');
@@ -605,7 +606,8 @@
       const pick = rows.length === 1 || pol === 'first' ? [rows[0]] : pol === 'last' ? [rows[rows.length - 1]] : rows;
       let acc = null;
       for (const r of pick) {
-        const v = GB.num(body[r][c]);
+        const raw = String(body[r][c]).trim();
+        const v = /^[-\u2010-\u2015\u2212]+$/.test(raw) ? null : GB.num(raw);     // "-" or "--" is how some exports show an empty score
         if (v === null) continue;
         if (isNaN(v)) {
           const k = slotId + '\u0000' + header;
@@ -641,7 +643,10 @@
         if (!c.slot || !slotById[c.slot]) { add('block', 'formula', 'noslot:' + n, 'Choose which file "' + label + '" comes from', '', where); info.ok = false; compsOk = false; return; }
         if (!c.cols || !c.cols.length) { add('block', 'formula', 'nocols:' + n, 'Choose the score columns for "' + label + '"', '', where); info.ok = false; compsOk = false; return; }
         const f = st.files[c.slot];
-        if (!f) { info.ok = false; compsOk = false; return; } // reported as a missing file
+        if (!f) {                                            // reported as a missing file
+          if (slotById[c.slot].absentPolicy === 'zero') info.absent = true; else { info.ok = false; compsOk = false; }
+          return;
+        }
         const lost = c.cols.filter(col => f.table.headers.indexOf(col.h) < 0).map(col => col.h);
         if (lost.length) {
           add('block', 'formula', 'lostcol:' + n, '"' + label + '" uses ' + lost.length + ' column(s) that are not in "' + slotById[c.slot].label + '"',
@@ -748,7 +753,7 @@
       if (b.scale === '' || b.scale == null || !isFinite(scaleNum)) { add('block', 'bonus', 'bscale:' + n, 'Enter how many points each unit of "' + label + '" is worth', '', where); bonusOk = false; }
       if (!b.slot || !slotById[b.slot]) { add('block', 'bonus', 'bslot:' + n, 'Choose which file "' + label + '" comes from', '', where); bonusOk = false; return; }
       const f = st.files[b.slot];
-      if (!f) { bonusOk = false; return; }
+      if (!f) { if (slotById[b.slot].absentPolicy !== 'zero') bonusOk = false; return; }
       if (b.type === 'columns') {
         if (!b.cols || !b.cols.length) { add('block', 'bonus', 'bcols:' + n, 'Choose the columns for "' + label + '"', '', where); bonusOk = false; return; }
         const lost = b.cols.filter(h => f.table.headers.indexOf(h) < 0);
@@ -792,13 +797,15 @@
               if (!issues.some(x => x.key === 'feval:' + id)) add('block', 'formula', 'feval:' + id, 'The formula "' + (c.name || id) + '" divides by zero for at least one student', 'First seen for ' + s.name + '.');
             }
             if (r.value != null && !isFinite(r.value)) r.value = null;
+          } else if (info.absent) {
+            r.value = 0; r.points = 0; r.note = 'File not added yet: counted as zero';
           } else if (info.ok) {
             const slot = slotById[c.slot];
             let unreadable = false, noRow = false;
             const items = info.cols.map(col => {
               let v = cell(c.slot, s.i, col.h);
               let blank = false;
-              if (v === undefined) { noRow = true; v = slot.missingPolicy === 'zero' ? 0 : null; }
+              if (v === undefined) { noRow = true; v = 0; }
               else if (v === null) { v = 0; blank = true; (blanks[id] = blanks[id] || new Set()).add(s.i); }
               else if (isNaN(v)) { unreadable = true; v = null; }
               else if (v < 0) (negCells[id] = negCells[id] || new Set()).add(s.i);
@@ -806,7 +813,7 @@
               return { h: col.h, v, max: col.max, blank };
             });
             r.detail = items;
-            if (noRow) r.note = slot.missingPolicy === 'zero' ? 'No row in "' + slot.label + '": counted as zero' : 'No row in "' + slot.label + '"';
+            if (noRow) r.note = 'No row in "' + slot.label + '": counted as zero';
             if (!unreadable && items.every(it => it.v != null)) {
               let kept = items;
               if (info.drop > 0) {
@@ -864,7 +871,7 @@
           res.bonus.items[b.id] = { raw: v, worth };
           total += worth;
         });
-        if (known && sc.bonus.items.every(b => out.links[b.slot])) res.bonus.total = total;
+        if (known && sc.bonus.items.every(b => out.links[b.slot] || slotById[b.slot].absentPolicy === 'zero')) res.bonus.total = total;
       }
 
       /* letters */
@@ -1027,33 +1034,37 @@
   }
   GB.exportValue = exportValue;
 
-  /** The file to upload to Canvas: identity columns exactly as Canvas wrote them, plus the mapped columns. */
+  /**
+   * The file to upload to Canvas. It is the Canvas export itself: every column and every row, in the same order,
+   * with only the mapped grade cells filled in. The posting and points rows, read-only columns, columns that are
+   * not mapped and students who are left out stay exactly as Canvas wrote them. New columns go at the far right.
+   * `only` limits which mapped columns are filled in (positions in the setup's column list).
+   */
   GB.buildCanvasCSV = function (st, res, only) {
     const t = st.rosterTable, an = st.roster, sc = st.scheme;
-    const idCols = ['student', 'id', 'sisUserId', 'sisLoginId', 'section'].map(k => an.cols[k]).filter(c => c >= 0).sort((a, b) => a - b);
-    // Existing Canvas columns keep Canvas's own order; brand-new columns follow, in the order they were added.
-    // `only` (a list of positions in the setup's column list) limits the file to those columns: used for partial files.
-    const ex = sc.export.map((e, n) => ({ e, n })).filter(x => x.e.kind && x.e.kind !== 'none' && (!only || only.indexOf(x.n) >= 0))
-      .map(x => ({ e: x.e, key: x.e.isNew || x.e.c == null ? 1e9 + x.n : x.e.c })).sort((a, b) => a.key - b.key).map(x => x.e);
-    const rows = [idCols.map(c => t.rawHeaders[c]).concat(ex.map(e => e.name))];
-    an.metaRows.forEach(mr => {
-      const src = t.body[mr];
-      rows.push(idCols.map(c => src[c]).concat(ex.map(e => {
-        if (!e.isNew && e.c != null) return src[e.c];
-        if (mr !== an.pointsRow) return '';
-        return e.kind === 'letter' || e.kind === 'finalLetter' ? '0' : e.kind === 'bonus' ? '' : String(e.outOf);
-      })));
-    });
+    const use = sc.export.map((e, n) => ({ e, n })).filter(x => x.e.kind && x.e.kind !== 'none' && (!only || only.indexOf(x.n) >= 0));
+    const existing = use.filter(x => !x.e.isNew && x.e.c != null && x.e.c >= 0);
+    const added = use.filter(x => x.e.isNew);
+    const width = t.rawHeaders.length;
+    const rows = [t.rawHeaders.concat(added.map(x => x.e.name))];
+    const studentAt = new Map();
+    an.students.forEach(x => studentAt.set(x.r, x.i));
     let count = 0;
     const skipped = [];
-    res.students.forEach(r => {
-      if (r.excluded) return;
-      const vals = ex.map(e => exportValue(e, r, sc));
-      if (vals.some(v => v == null)) { skipped.push(r.i); return; }
-      rows.push(idCols.map(c => t.body[an.students[r.i].r][c]).concat(vals));
-      count++;
+    t.body.forEach((src, r) => {
+      const row = src.slice(0, width).concat(added.map(() => ''));
+      if (r === an.pointsRow) added.forEach((x, k) => { row[width + k] = x.e.kind === 'letter' || x.e.kind === 'finalLetter' ? '0' : x.e.kind === 'bonus' ? '' : String(x.e.outOf); });
+      const sIdx = studentAt.get(r);
+      const rs = sIdx == null ? null : res.students[sIdx];
+      if (rs && !rs.excluded) {
+        let unknown = false;
+        existing.forEach(x => { const v = exportValue(x.e, rs, sc); if (v == null) unknown = true; else row[x.e.c] = v; });
+        added.forEach((x, k) => { const v = exportValue(x.e, rs, sc); if (v == null) unknown = true; else row[width + k] = v; });
+        if (unknown) skipped.push(sIdx); else count++;
+      }
+      rows.push(row);
     });
-    return { rows, count, skipped, columns: ex.length, idColumns: idCols.length, csv: GB.toCSV(rows) };
+    return { rows, count, skipped, columns: use.length, written: existing.map(x => x.e.c).concat(added.map((x, k) => width + k)), csv: GB.toCSV(rows) };
   };
 
   /** Everything the tool computed, one row per student, for the instructor's records. */
@@ -1186,7 +1197,7 @@
 
     const up = GB.buildCanvasCSV(st, res, res.readyColumns || []);
     const meta = st.roster ? st.roster.metaRows.length : 0;
-    const upload = up.columns ? up.rows.map((row, r) => row.map((v, c) => { const x = GB.num(v); return r > meta && c >= up.idColumns && x != null && !isNaN(x) ? x : v; })) : [['No Canvas column is ready yet.']];
+    const upload = up.columns ? up.rows.map((row, r) => row.map((v, c) => { const x = GB.num(v); return r > meta && up.written.indexOf(c) >= 0 && x != null && !isNaN(x) ? x : v; })) : [['No Canvas column is ready yet.']];
 
     const s = res.stats || {}, p = s.percent || {}, sf = s.soFar || {};
     const sum = [['Grade Transfer results'], ['Made on', madeOn || ''], [], ['Students graded', s.graded || 0], ['Left out', s.excluded || 0]];
