@@ -1,0 +1,1006 @@
+/* Grade Transfer page: everything the user sees. All grading logic lives in engine.js. */
+(function () {
+  'use strict';
+  const GB = window.GB;
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const STORE = 'grade-transfer-setup-v1';
+  const STEPS = [['roster', 'Class list'], ['files', 'Score files'], ['formula', 'Course grade'], ['bonus', 'Bonus'],
+    ['scale', 'Letter grades'], ['review', 'Review'], ['export', 'Send to Canvas']];
+  const stepName = id => (STEPS.find(s => s[0] === id) || ['', id])[1];
+  const pct = v => (v == null ? '–' : GB.fmt(v * 100, 1) + '%');
+  const num = (v, d) => (v == null ? '–' : GB.fmt(v, d == null ? 2 : d));
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
+
+  const S = {
+    step: 'roster', welcome: true, rosterName: '', rosterTable: null, roster: null, files: {}, excluded: {},
+    scheme: null, res: null,
+    ui: { sort: { k: 'name', d: 1 }, q: '', filter: 'all', picker: null, pickQ: '', pickAll: false }
+  };
+
+  /* ================= setup (no student data) ================= */
+
+  function normalizeScheme(o) {
+    if (!o || typeof o !== 'object' || !Array.isArray(o.slots) || !Array.isArray(o.components)) throw new Error('This is not a Grade Transfer setup file.');
+    const b = GB.blankScheme();
+    const sc = Object.assign({}, b, o);
+    sc.bonus = { items: (o.bonus && Array.isArray(o.bonus.items)) ? o.bonus.items : [], rule: Object.assign(b.bonus.rule, (o.bonus && o.bonus.rule) || {}) };
+    sc.scale = Array.isArray(o.scale) && o.scale.length ? o.scale : b.scale;
+    sc.rounding = Object.assign(b.rounding, o.rounding || {});
+    sc.export = Array.isArray(o.export) ? o.export : [];
+    sc.acks = {};                                   // confirmations belong to one set of files
+    sc.slots.forEach(s => { s.missingPolicy = null; if (s.headerRow === undefined) s.headerRow = null; });
+    sc.export.forEach(e => { if (!e.isNew) e.c = null; });
+    return sc;
+  }
+  function persist() { try { localStorage.setItem(STORE, JSON.stringify(S.scheme)); } catch (e) { /* storage may be unavailable */ } }
+  function restore() {
+    try { const raw = localStorage.getItem(STORE); if (raw) { S.scheme = normalizeScheme(JSON.parse(raw)); S.welcome = false; return; } } catch (e) { /* ignore */ }
+    S.scheme = GB.blankScheme();
+  }
+  const slotOf = id => S.scheme.slots.find(s => s.id === id);
+  const stateForEngine = () => ({ rosterTable: S.rosterTable, roster: S.roster, files: S.files, excluded: S.excluded, scheme: S.scheme });
+
+  /* ================= reading files ================= */
+
+  async function readXlsx(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(buf), td = new TextDecoder();
+    let eocd = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65600); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('This file is not a readable Excel workbook.');
+    const count = dv.getUint16(eocd + 10, true);
+    let off = dv.getUint32(eocd + 16, true);
+    const entries = {};
+    for (let n = 0; n < count; n++) {
+      if (dv.getUint32(off, true) !== 0x02014b50) break;
+      const nlen = dv.getUint16(off + 28, true), elen = dv.getUint16(off + 30, true), clen = dv.getUint16(off + 32, true);
+      entries[td.decode(u8.subarray(off + 46, off + 46 + nlen))] = { method: dv.getUint16(off + 10, true), csize: dv.getUint32(off + 20, true), lho: dv.getUint32(off + 42, true) };
+      off += 46 + nlen + elen + clen;
+    }
+    async function file(name) {
+      const e = entries[name];
+      if (!e) return null;
+      const start = e.lho + 30 + dv.getUint16(e.lho + 26, true) + dv.getUint16(e.lho + 28, true);
+      const data = u8.subarray(start, start + e.csize);
+      if (e.method === 0) return td.decode(data);
+      if (e.method !== 8) throw new Error('This workbook uses a compression this page cannot read. Save it as CSV instead.');
+      return await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    }
+    const xml = s => new DOMParser().parseFromString(s, 'application/xml');
+    const wbText = await file('xl/workbook.xml');
+    if (!wbText) throw new Error('This file is not an Excel workbook.');
+    const rels = {};
+    const relText = await file('xl/_rels/workbook.xml.rels');
+    if (relText) for (const r of xml(relText).getElementsByTagName('Relationship')) rels[r.getAttribute('Id')] = r.getAttribute('Target');
+    const shared = [];
+    const ssText = await file('xl/sharedStrings.xml');
+    if (ssText) for (const si of xml(ssText).getElementsByTagName('si')) {
+      let t = '';
+      for (const node of si.getElementsByTagName('t')) if (node.parentNode.localName !== 'rPh') t += node.textContent;
+      shared.push(t);
+    }
+    const colOf = ref => { let c = 0; for (const ch of ref) { const k = ch.charCodeAt(0); if (k >= 65 && k <= 90) c = c * 26 + (k - 64); else break; } return c - 1; };
+    const sheets = [];
+    for (const sh of xml(wbText).getElementsByTagName('sheet')) {
+      const rid = sh.getAttribute('r:id') || sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+      let target = rels[rid];
+      if (!target) continue;
+      target = target.replace(/^\//, '');
+      if (target.indexOf('xl/') !== 0) target = 'xl/' + target;
+      const text = await file(target);
+      if (!text) continue;
+      const rows = [];
+      for (const rowEl of xml(text).getElementsByTagName('row')) {
+        const rn = Number(rowEl.getAttribute('r'));
+        const r = rn > 0 ? rn - 1 : rows.length;
+        const out = rows[r] = rows[r] || [];
+        let ci = 0;
+        for (const c of rowEl.getElementsByTagName('c')) {
+          const ref = c.getAttribute('r');
+          if (ref) ci = colOf(ref);
+          const t = c.getAttribute('t'), vEl = c.getElementsByTagName('v')[0];
+          let val = '';
+          if (t === 'inlineStr') val = Array.from(c.getElementsByTagName('t')).map(x => x.textContent).join('');
+          else if (vEl) {
+            val = vEl.textContent;
+            if (t === 's') val = shared[Number(val)] == null ? '' : shared[Number(val)];
+            else if (t === 'b') val = val === '1' ? 'TRUE' : 'FALSE';
+            else if (!t || t === 'n') { const x = Number(val); if (val.trim() !== '' && isFinite(x)) val = String(x); }
+          }
+          out[ci++] = val;
+        }
+      }
+      const full = [];
+      for (let i = 0; i < rows.length; i++) full.push(rows[i] ? Array.from(rows[i], x => (x == null ? '' : x)) : []);
+      sheets.push({ name: sh.getAttribute('name') || 'Sheet', rows: full });
+    }
+    return sheets;
+  }
+
+  async function readAny(file) {
+    const name = file.name.toLowerCase();
+    if (/\.xls$/.test(name)) throw new Error('Old .xls files cannot be read. Open it in Excel and save it as .xlsx or .csv.');
+    const buf = await file.arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    if (!u8.length) throw new Error('The file is empty.');
+    if (u8[0] === 0x50 && u8[1] === 0x4b) return await readXlsx(buf);
+    const text = (u8[0] === 0xff && u8[1] === 0xfe) ? new TextDecoder('utf-16le').decode(buf) : new TextDecoder('utf-8').decode(buf);
+    const p = GB.parseDelimited(text);
+    if (p.unterminatedQuote) throw new Error('A quotation mark in this file is never closed, so it cannot be read safely. Export it again.');
+    return [{ name: file.name, rows: p.rows }];
+  }
+
+  function chooseSheet(sheets) {
+    const useful = sheets.filter(s => s.rows.some(r => r.some(c => String(c).trim() !== '')));
+    if (!useful.length) return Promise.reject(new Error('The file has no data in it.'));
+    if (useful.length === 1) return Promise.resolve(useful[0]);
+    return new Promise(resolve => {
+      dialog('Which sheet?', '<p class="muted">This workbook has several sheets. Pick the one to use.</p><div class="welcome mt">' +
+        useful.map((s, i) => '<button data-sheet="' + i + '"><b>' + esc(s.name) + '</b><span>' + plural(s.rows.filter(r => r.some(c => String(c).trim() !== '')).length, 'row') + '</span></button>').join('') + '</div>');
+      $('#dlg').onclick = e => { const b = e.target.closest('[data-sheet]'); if (b) { $('#dlg').onclick = null; $('#dlg').close(); resolve(useful[Number(b.dataset.sheet)]); } };
+    });
+  }
+
+  async function takeFile(target, file) {
+    try {
+      const sheet = await chooseSheet(await readAny(file));
+      accept(target, file.name + (sheet.name !== file.name ? ' – ' + sheet.name : ''), sheet.rows);
+    } catch (e) { dialog('That file could not be read', '<p>' + esc(e.message) + '</p>'); }
+  }
+
+  function accept(target, name, rows) {
+    const ok = target === 'roster' ? loadRoster(name, rows) : loadSlot(target, name, rows);
+    if (!ok) { dialog('That file could not be read', '<p>It has no data in it.</p>'); return; }
+    S.welcome = false;
+    refresh();
+  }
+
+  /* ================= loading data into the state ================= */
+
+  function loadRoster(name, rows) {
+    const t = GB.makeTable(rows, 1);
+    if (!t) return false;
+    S.rosterName = name; S.rosterTable = t; S.roster = GB.analyzeCanvas(t);
+    S.excluded = {};
+    S.roster.students.forEach(s => { if (s.isTest) S.excluded[s.i] = true; });
+    Object.keys(S.files).forEach(id => { S.files[id].manual = {}; autoKey(id); });
+    relinkExport();
+    return true;
+  }
+
+  function loadSlot(id, name, rows) {
+    const slot = slotOf(id);
+    const t = GB.makeTable(rows, slot.headerRow == null ? null : slot.headerRow);
+    if (!t) return false;
+    S.files[id] = { name, rows, table: t, an: GB.analyzeSource(t), manual: {} };
+    autoKey(id); autoValue(id);
+    return true;
+  }
+
+  function autoKey(id) {
+    const slot = slotOf(id), f = S.files[id];
+    if (!S.roster || !f) return;
+    const valid = slot.keyHeaders && slot.keyHeaders.length && slot.keyField && slot.keyHeaders.every(h => f.table.headers.indexOf(h) >= 0);
+    if (valid) return;
+    slot.keyHeaders = null; slot.keyField = null;
+    const best = GB.suggestKey(S.roster, f.table)[0];
+    if (best && best.students >= 0.5 * Math.min(S.roster.students.length, f.table.body.length)) {
+      slot.keyHeaders = best.keyCols.map(c => f.table.headers[c]); slot.keyField = best.field;
+    }
+  }
+
+  function autoValue(id) {
+    const f = S.files[id];
+    S.scheme.bonus.items.forEach(b => {
+      if (b.slot !== id || b.type !== 'lookup') return;
+      if (b.valueHeader && f.table.headers.indexOf(b.valueHeader) >= 0) return;
+      const scores = f.an.cols.filter(c => c.score);
+      b.valueHeader = scores.length === 1 ? scores[0].header : null;
+    });
+  }
+
+  function relinkExport() {
+    const base = h => { const m = /^(.*\S)\s*\((\d+)\)$/.exec(h); return (m ? m[1] : h).trim().toLowerCase(); };
+    S.scheme.export.forEach(e => {
+      if (e.isNew) return;
+      const as = S.roster.assignments.filter(a => !a.readOnly);
+      const a = as.find(x => x.header === e.name) || as.find(x => base(x.header) === base(e.name));
+      if (a) { e.name = a.header; e.c = a.c; e.canvasPoints = a.points; } else e.c = null;
+    });
+  }
+
+  function loadSample() {
+    const d = GB.sampleData();
+    S.scheme = GB.templateScheme(); S.files = {};
+    loadRoster('canvas_gradebook_SAMPLE.csv', d.canvas);
+    loadSlot('gs', 'gradescope_all_assignments_SAMPLE.csv', d.gradescope);
+    loadSlot('final', 'gradescope_final_exam_SAMPLE.csv', d.final);
+    loadSlot('sec', 'section_attendance_SAMPLE.csv', d.sections);
+    loadSlot('jam', 'review_sessions_SAMPLE.csv', d.jam);
+    const map = [['Homework (30%)', 'component', 'HW'], ['Midterm 1 (for information)', 'component', 'MT1'], ['Best of midterms (15%)', 'component', 'BEST'],
+      ['Midterm 2 (25%)', 'component', 'MT2'], ['Final Exam (30%)', 'component', 'FINAL'], ['Course grade (percentage)', 'percent'],
+      ['Course letter (without bonus)', 'letter'], ['Course letter (with bonus)', 'finalLetter']];
+    S.scheme.export = map.map(([n, kind, comp]) => {
+      const a = S.roster.assignments.find(x => x.name === n);
+      return { name: a.header, c: a.c, canvasPoints: a.points, isNew: false, kind, comp: comp || null, outOf: a.points > 0 ? a.points : null };
+    });
+    S.welcome = false; S.step = 'files';
+    refresh();
+  }
+
+  /* ================= small HTML builders ================= */
+
+  const btn = (label, act, data, cls) => '<button class="btn ' + (cls || '') + '" data-act="' + act + '"' +
+    Object.keys(data || {}).map(k => ' data-' + k + '="' + esc(data[k]) + '"').join('') + '>' + esc(label) + '</button>';
+  const opt = (value, label, cur) => '<option value="' + esc(value) + '"' + (String(value) === String(cur == null ? '' : cur) ? ' selected' : '') + '>' + esc(label) + '</option>';
+  const field = (label, inner, cls) => '<label class="f ' + (cls || '') + '"><span>' + esc(label) + '</span>' + inner + '</label>';
+  const inp = (path, value, o) => '<input ' + ((o && o.type) ? 'type="' + o.type + '" ' : '') + 'class="' + ((o && o.cls) || '') + '" data-set="' + path + '"' +
+    ((o && o.num) ? ' data-num inputmode="decimal"' : '') + ((o && o.nul) ? ' data-null' : '') + ((o && o.ph) ? ' placeholder="' + esc(o.ph) + '"' : '') +
+    ((o && o.title) ? ' title="' + esc(o.title) + '"' : '') + ' value="' + esc(value == null ? '' : value) + '">';
+  const head = (title, lead) => '<h2>' + esc(title) + '</h2><p class="lead">' + lead + '</p>';
+  const dropzone = (target, title, hint) => '<label class="drop" tabindex="0" data-drop="' + esc(target) + '"><b>' + esc(title) + '</b><span class="muted">' + hint +
+    '</span><input type="file" data-file="' + esc(target) + '" accept=".csv,.tsv,.txt,.xlsx,.xlsm"></label>' +
+    '<div class="small mt">' + btn('Or paste cells copied from a spreadsheet', 'paste', { target }, 'ghost') + '</div>';
+
+  function dialog(title, body) {
+    const d = $('#dlg');
+    d.onclick = null;
+    d.innerHTML = '<div class="dlg-head"><h3>' + esc(title) + '</h3>' + btn('Close', 'closeDlg') + '</div><div class="dlg-body">' + body + '</div>';
+    if (!d.open) d.showModal();
+  }
+
+  const ICON = { block: ['⛔', 'Needs an answer'], warn: ['⚠️', 'Please confirm'], info: ['ℹ️', 'For your information'] };
+  function issueHtml(is, here) {
+    const pre = is.key.split(':')[0];
+    const a = [];
+    if (is.level === 'warn') a.push(btn('Confirm', 'ack', { key: is.key }, 'primary'));
+    if (pre === 'unmatched') a.push(btn('Mark all ' + is.rows.length + ' as not in this class', 'ignoreAll', { slot: is.slot }));
+    if (pre === 'missing' && is.level === 'block') a.push(btn('Count their scores as zero', 'missingZero', { slot: is.slot }, 'primary'), btn('Leave them out of the upload', 'excludeMissing', { slot: is.slot }));
+    if (pre === 'missing' && is.level === 'info') a.push(btn('Undo', 'missingUndo', { slot: is.slot }));
+    if (pre === 'bad' && is.ackable) a.push(btn('Count those cells as zero', 'ack', { key: is.key }));
+    if (is.key === 'bump-lowest') a.push(btn('Yes, lift it', 'bumpLowest', { v: '1' }, 'primary'), btn('No, it stays', 'bumpLowest', { v: '0' }));
+    if (is.key === 'test-student') a.push(btn('Leave it out', 'excludeTest'));
+    if (is.students && is.students.length) a.push(btn('Show who', 'showStudents', { key: is.key }));
+    if (is.step !== here && is.step !== 'review') a.push(btn('Go to "' + stepName(is.step) + '"', 'go', { step: is.step }));
+    return '<div class="issue ' + is.level + '"><div class="ico" aria-hidden="true">' + ICON[is.level][0] + '</div><div><div class="kind">' + ICON[is.level][1] +
+      '</div><div class="title">' + esc(is.title) + '</div>' + (is.detail ? '<div class="detail">' + esc(is.detail) + '</div>' : '') +
+      (a.length ? '<div class="acts">' + a.join('') + '</div>' : '') + '</div></div>';
+  }
+  const rank = { block: 0, warn: 1, info: 2 };
+  function issuesFor(step, skip) {
+    return S.res.issues.filter(i => i.step === step && !(skip && skip.indexOf(i.key.split(':')[0]) >= 0))
+      .sort((a, b) => rank[a.level] - rank[b.level]).map(i => issueHtml(i, step)).join('');
+  }
+  function openQuestions(here) {
+    const list = S.res.issues.filter(i => i.level !== 'info').sort((a, b) => rank[a.level] - rank[b.level]);
+    if (!list.length) return '';
+    return '<div class="card"><h3>' + plural(list.length, 'open question') + ' before grades can be sent</h3>' + list.map(i => issueHtml(i, here)).join('') + '</div>';
+  }
+
+  /* ================= navigation ================= */
+
+  function renderNav() {
+    $('#nav').innerHTML = STEPS.map(([id, label], n) => {
+      const mine = S.res.issues.filter(i => i.step === id);
+      const b = mine.filter(i => i.level === 'block').length, w = mine.filter(i => i.level === 'warn').length;
+      let badge = '';
+      if (b) badge = '<span class="badge block" title="Needs an answer">' + b + ' to answer</span>';
+      else if (w) badge = '<span class="badge warn" title="Please confirm">' + w + ' to confirm</span>';
+      else if (S.roster && (id !== 'export' || S.res.ready)) badge = '<span class="badge ok" title="Nothing open">✓</span>';
+      return '<button class="step" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="n">' + (n + 1) +
+        '</span><span class="label">' + label + '</span>' + badge + '</button>';
+    }).join('');
+  }
+
+  /* ================= step 1: class list ================= */
+
+  function viewRoster() {
+    let h = head('Class list', 'Start with the gradebook export from Canvas. It is the list of students everything else is matched against, and the same file goes back to Canvas at the end.');
+    if (S.welcome && !S.roster) {
+      h += '<div class="card"><h3>How do you want to start?</h3><div class="welcome">' +
+        '<button data-act="sample"><b>Try it with made-up data</b><span>Loads a pretend class of 72 so you can see every step first.</span></button>' +
+        '<button data-act="useTemplate"><b>Use the example setup</b><span>Homework, two midterms, a final and a bonus that can raise the letter. Change anything.</span></button>' +
+        '<button data-act="useBlank"><b>Start from nothing</b><span>Describe your own grading from scratch.</span></button>' +
+        '<label style="cursor:pointer"><button data-act="pickSetup"><b>Open a saved setup</b><span>A setup file you saved in an earlier term.</span></button></label></div></div>';
+    }
+    h += issuesFor('roster', ['no-roster']);
+    if (!S.roster) {
+      return h + '<div class="card"><h3>Canvas gradebook export</h3>' + dropzone('roster', 'Drop the Canvas export here, or click to choose it',
+        'In Canvas: Grades, then Export, then Export Entire Gradebook.') + '</div>';
+    }
+    const r = S.roster, kept = r.students.filter(s => !S.excluded[s.i]).length;
+    const sections = {};
+    r.students.forEach(s => { if (!S.excluded[s.i]) sections[s.section || '(no section)'] = (sections[s.section || '(no section)'] || 0) + 1; });
+    const idNames = { id: 'ID', sisUserId: 'SIS User ID', sisLoginId: 'SIS Login ID', integrationId: 'Integration ID' };
+    const have = Object.keys(idNames).filter(k => r.cols[k] >= 0 && r.students.some(s => s.ids[k])).map(k => idNames[k]);
+    const writable = r.assignments.filter(a => !a.readOnly && !a.blankHeader);
+    h += '<div class="card"><div class="row mid"><h3 class="grow" style="margin:0">' + esc(S.rosterName) + '</h3>' + btn('Use a different file', 'clearRoster') + '</div>' +
+      '<dl class="kv mt"><dt>Students</dt><dd>' + kept + (r.students.length - kept ? ' (plus ' + (r.students.length - kept) + ' left out)' : '') + '</dd>' +
+      '<dt>Sections</dt><dd>' + Object.keys(sections).map(k => esc(k) + ': ' + sections[k]).join(', ') + '</dd>' +
+      '<dt>Student IDs found</dt><dd>' + (have.length ? have.join(', ') : 'none') + '</dd>' +
+      '<dt>Grade columns</dt><dd>' + writable.length + ' that can be changed, ' + r.assignments.filter(a => a.readOnly).length + ' read-only totals</dd>' +
+      '<dt>Points Possible row</dt><dd>' + (r.pointsRow >= 0 ? 'found' : 'not found') + '</dd></dl>' +
+      '<details class="nums"><summary>Show the class list</summary><div class="scroll tall mt"><table><thead><tr><th>In upload</th><th>Student</th><th>SIS Login ID</th><th>SIS User ID</th><th>Section</th></tr></thead><tbody>' +
+      r.students.map(s => '<tr class="' + (S.excluded[s.i] ? 'out' : '') + '"><td><input type="checkbox" data-change="include" data-i="' + s.i + '"' + (S.excluded[s.i] ? '' : ' checked') + ' aria-label="Include ' + esc(s.name) + '"></td><td>' +
+        esc(s.name) + (s.isTest ? ' <span class="tag">Canvas test student</span>' : '') + '</td><td>' + esc(s.ids.sisLoginId) + '</td><td>' + esc(s.ids.sisUserId) + '</td><td>' + esc(s.section) + '</td></tr>').join('') +
+      '</tbody></table></div></details></div>';
+    return h + '<div class="row">' + btn('Next: score files', 'go', { step: 'files' }, 'primary') + '</div>';
+  }
+
+  /* ================= step 2: score files ================= */
+
+  function usedBy(id) {
+    const out = [];
+    S.scheme.components.forEach(c => { if (c.type === 'columns' && c.slot === id) out.push(c.name || c.id); });
+    S.scheme.bonus.items.forEach(b => { if (b.slot === id) out.push('Bonus: ' + (b.name || '')); });
+    return out;
+  }
+
+  function slotCard(slot, i) {
+    const f = S.files[slot.id], lk = S.res.links[slot.id], users = usedBy(slot.id);
+    let h = '<div class="card"><div class="row">' + field('What this file is', inp('scheme.slots.' + i + '.label', slot.label), 'grow') +
+      (!users.length ? btn('Remove', 'rmSlot', { i }, 'danger') : '') + '</div>' +
+      '<p class="small muted mt">' + (users.length ? 'Used for: ' + users.map(esc).join(', ') : 'Not used by any part of the grade yet.') + '</p>';
+    h += S.res.issues.filter(x => x.slot === slot.id && x.step === 'files').sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'files')).join('');
+    if (!f) return h + '<div class="mt">' + dropzone(slot.id, 'Drop the file here, or click to choose it', 'CSV from Gradescope, or any CSV or Excel sheet.') + '</div></div>';
+
+    const t = f.table;
+    h += '<div class="row mid mt"><div class="grow"><b>' + esc(f.name) + '</b> <span class="muted">· ' + plural(t.body.length, 'row') + ', ' + plural(t.headers.length, 'column') + '</span></div>' +
+      btn('Use a different file', 'clearSlot', { slot: slot.id }) + '</div>';
+    h += '<div class="row mt">' + field('Column names are on row', '<input class="num" type="number" min="0" max="50" data-change="headerRow" data-slot="' + esc(slot.id) + '" value="' + t.headerRow + '" title="0 means the sheet has no row of column names">') +
+      '<div class="grow scroll"><table><thead><tr>' + t.headers.slice(0, 7).map(x => '<th>' + esc(x) + '</th>').join('') + (t.headers.length > 7 ? '<th>…</th>' : '') + '</tr></thead><tbody>' +
+      t.body.slice(0, 2).map(r => '<tr>' + r.slice(0, 7).map(c => '<td>' + esc(c.length > 28 ? c.slice(0, 27) + '…' : c) + '</td>').join('') + (t.headers.length > 7 ? '<td>…</td>' : '') + '</tr>').join('') +
+      '</tbody></table></div></div>';
+
+    if (!S.roster) return h + '<p class="muted mt">Add the Canvas class list to match these rows to students.</p></div>';
+    const lower = t.headers.map(x => x.trim().toLowerCase());
+    const keyOpts = t.headers.map(x => [JSON.stringify([x]), x]);
+    const fi = lower.indexOf('first name'), li = lower.indexOf('last name');
+    if (fi >= 0 && li >= 0) keyOpts.push([JSON.stringify([t.headers[fi], t.headers[li]]), t.headers[fi] + ' + ' + t.headers[li]]);
+    const curKey = slot.keyHeaders ? JSON.stringify(slot.keyHeaders) : '';
+    h += '<h4>Matching rows to students</h4><div class="sentence">Each row is identified by ' +
+      '<select data-change="keyCols" data-slot="' + esc(slot.id) + '" class="' + (curKey ? '' : 'bad') + '">' + opt('', 'Choose a column…', curKey) + keyOpts.map(([v, l]) => opt(v, l, curKey)).join('') + '</select>' +
+      ' which matches Canvas <select data-change="keyField" data-slot="' + esc(slot.id) + '" class="' + (slot.keyField ? '' : 'bad') + '">' + opt('', 'Choose…', slot.keyField) +
+      GB.ROSTER_FIELDS.map(([v, l]) => opt(v, l, slot.keyField)).join('') + '</select></div>';
+    if (!lk) return h + '</div>';
+
+    h += '<p class="small mt"><b>' + lk.matchedRows + ' of ' + t.body.length + '</b> rows matched a student' +
+      (lk.viaLoose ? ' (' + lk.viaLoose + ' by the part before the @)' : '') + (lk.viaManual ? ' (' + lk.viaManual + ' by hand)' : '') +
+      (lk.ignored.length ? ' · ' + plural(lk.ignored.length, 'row') + ' marked as not in this class ' + btn('Undo', 'unignore', { slot: slot.id }, 'ghost') : '') + '</p>';
+
+    if (lk.unmatched.length) {
+      const free = lk.missing.map(x => S.roster.students[x]).sort((a, b) => a.name.localeCompare(b.name));
+      const idCols = t.headers.map((x, c) => c).filter(c => f.an.cols[c].identity || (slot.keyHeaders || []).indexOf(t.headers[c]) >= 0).slice(0, 4);
+      h += '<h4>Rows that match nobody (' + lk.unmatched.length + ')</h4><div class="scroll"><table><thead><tr><th>Row</th>' + idCols.map(c => '<th>' + esc(t.headers[c]) + '</th>').join('') + '<th>Who is this?</th></tr></thead><tbody>' +
+        lk.unmatched.slice(0, 40).map(r => '<tr><td class="n">' + t.rowNos[r] + '</td>' + idCols.map(c => '<td>' + esc(t.body[r][c]) + '</td>').join('') +
+          '<td><select data-change="manual" data-slot="' + esc(slot.id) + '" data-row="' + r + '">' + opt('', 'Choose…', '') + opt('-1', 'Not in this class', '') +
+          free.map(s => opt(s.i, s.name + (s.ids.sisLoginId ? ' (' + s.ids.sisLoginId + ')' : ''), '')).join('') + '</select></td></tr>').join('') +
+        '</tbody></table></div>' + (lk.unmatched.length > 40 ? '<p class="small muted">Showing the first 40.</p>' : '');
+    }
+    const dupActive = lk.dup.filter(x => !S.excluded[x]);
+    if (dupActive.length) {
+      h += '<h4>Students listed more than once (' + dupActive.length + ')</h4><div class="sentence">When a student has several rows, use ' +
+        '<select data-set="scheme.slots.' + i + '.dupPolicy" data-null class="' + (slot.dupPolicy ? '' : 'bad') + '">' + opt('', 'Choose…', slot.dupPolicy) + opt('first', 'the first row', slot.dupPolicy) +
+        opt('last', 'the last row', slot.dupPolicy) + opt('max', 'the highest value in each column', slot.dupPolicy) + opt('sum', 'the rows added together', slot.dupPolicy) + '</select></div>';
+    }
+    return h + '</div>';
+  }
+
+  function viewFiles() {
+    return head('Score files', 'Add each file that holds scores: Gradescope exports, attendance sheets, sign-in lists. The page works out which column identifies the student and shows you who did not match.') +
+      S.res.issues.filter(x => x.step === 'files' && !x.slot).map(x => issueHtml(x, 'files')).join('') +
+      S.scheme.slots.map(slotCard).join('') +
+      '<div class="row">' + btn('Add another file', 'addSlot') + btn('Next: course grade', 'go', { step: 'formula' }, 'primary') + '</div>';
+  }
+
+  /* ================= column picker (shared by grade parts and bonus) ================= */
+
+  function pickerHtml(kind, n, slotId, selected) {
+    const f = S.files[slotId];
+    if (!f) return '<div class="picker"><p class="muted small">Add the file on the Score files step first, then choose its columns here.</p></div>';
+    const cols = f.an.cols.filter(c => S.ui.pickAll || c.score);
+    const q = S.ui.pickQ.trim().toLowerCase();
+    return '<div class="picker"><div class="row mid"><input class="grow" data-pickq placeholder="Filter, for example hw" value="' + esc(S.ui.pickQ) + '" aria-label="Filter columns">' +
+      btn('Select all shown', 'pickShown', { kind, n }) + btn('Clear', 'pickClear', { kind, n }) + btn('Done', 'pickDone', {}, 'primary') + '</div>' +
+      '<label class="small"><input type="checkbox" data-change="pickAll"' + (S.ui.pickAll ? ' checked' : '') + '> Also show columns that do not look like scores</label>' +
+      '<div class="list" data-keep="picklist">' + cols.map(c => '<label class="' + (q && c.header.toLowerCase().indexOf(q) < 0 ? 'hidden' : '') + '" data-name="' + esc(c.header.toLowerCase()) + '"><input type="checkbox" data-change="pickCol" data-kind="' + kind +
+        '" data-n="' + n + '" data-h="' + esc(c.header) + '"' + (selected.indexOf(c.header) >= 0 ? ' checked' : '') + '> ' + esc(c.header) + (c.max != null ? ' <span class="muted">out of ' + num(c.max, 2) + '</span>' : '') + '</label>').join('') +
+      (cols.length ? '' : '<p class="muted small">No score columns were found in this file.</p>') + '</div></div>';
+  }
+
+  const slotSelect = (path, cur) => '<select data-set="' + path + '" data-null class="' + (cur && slotOf(cur) ? '' : 'bad') + '">' + opt('', 'Choose a file…', cur) +
+    S.scheme.slots.map(s => opt(s.id, s.label, cur)).join('') + '</select>';
+
+  /* ================= step 3: course grade ================= */
+
+  function compCard(c, n) {
+    const st = S.res.stats && S.res.stats.comps[c.id];
+    const mine = S.res.issues.filter(x => x.comp === n && x.step === 'formula');
+    let h = '<div class="card"><div class="row">' + field('Name', inp('scheme.components.' + n + '.name', c.name), 'grow') +
+      field('Short name', inp('scheme.components.' + n + '.id', c.id, { cls: 'short', title: 'Used in formulas. Letters, digits and underscores.' })) +
+      field('Weight %', inp('scheme.components.' + n + '.weight', c.weight, { cls: 'num', num: true, title: 'Use 0 if it is for information only' })) +
+      field('Comes from', '<select data-change="compType" data-n="' + n + '">' + opt('columns', 'Score columns in a file', c.type) + opt('formula', 'A formula of other parts', c.type) + '</select>') +
+      btn('Remove', 'rmComp', { n }, 'danger') + '</div>' + mine.map(x => issueHtml(x, 'formula')).join('');
+    if (c.type === 'formula') {
+      h += '<div class="mt">' + field('Formula', inp('scheme.components.' + n + '.formula', c.formula, { ph: 'max(MT1, avg(MT2, FINAL))' })) +
+        '<p class="small muted mt">Use the short names of other parts (' + (S.scheme.components.filter(x => x !== c).map(x => esc(x.id)).join(', ') || 'none yet') +
+        '), numbers, + − * / and max, min, avg, sum. Every part is a fraction between 0 and 1, so 50% is written 0.5 or 50%.</p></div>';
+    } else {
+      const f = S.files[c.slot];
+      const total = c.cols.reduce((a, col) => { const m = col.max != null && col.max !== '' ? Number(col.max) : (f && f.an.byHeader[col.h] ? f.an.byHeader[col.h].max : null); return m == null || a == null ? null : a + m; }, 0);
+      h += '<div class="row mt">' + field('File', slotSelect('scheme.components.' + n + '.slot', c.slot)) +
+        field('Out of (total points)', inp('scheme.components.' + n + '.denom', c.denom, { cls: 'num', num: true, nul: true, ph: total == null ? '?' : num(total, 2), title: 'Leave empty to add up the max points of the chosen columns' })) +
+        field('Drop the lowest', inp('scheme.components.' + n + '.drop', c.drop || 0, { cls: 'num', num: true })) + '</div>' +
+        '<h4>Score columns (' + c.cols.length + ')</h4><div class="chips">' + c.cols.map((col, k) => {
+          const a = f && f.an.byHeader[col.h];
+          return '<span class="chip' + (f && !a ? ' lost' : '') + '">' + esc(col.h) + (f && !a ? ' (not in file)' : ' <span class="muted">out of</span> ' +
+            inp('scheme.components.' + n + '.cols.' + k + '.max', col.max, { num: true, nul: true, ph: a && a.max != null ? num(a.max, 2) : '?', title: 'Max points. Leave empty to use the value from the file.' })) +
+            '<button data-act="rmCol" data-kind="c" data-n="' + n + '" data-k="' + k + '" aria-label="Remove ' + esc(col.h) + '">×</button></span>';
+        }).join('') + btn(S.ui.picker === 'c' + n ? 'Hide columns' : 'Choose columns', 'picker', { id: 'c' + n }) + '</div>';
+      if (S.ui.picker === 'c' + n) h += pickerHtml('c', n, c.slot, c.cols.map(x => x.h));
+    }
+    if (st && st.n) h += '<p class="small muted mt">Class average ' + pct(st.mean) + ' · median ' + pct(st.median) + ' · lowest ' + pct(st.min) + ' · highest ' + pct(st.max) + '</p>';
+    return h + '</div>';
+  }
+
+  function viewFormula() {
+    const sc = S.scheme, wsum = sc.components.reduce((a, c) => a + (Number(c.weight) || 0), 0);
+    return head('Course grade', 'List the parts of the grade and what each one is worth. A part is either score columns from a file, or a formula built from other parts.') +
+      S.res.issues.filter(x => x.step === 'formula' && x.comp == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'formula')).join('') +
+      sc.components.map(compCard).join('') +
+      '<div class="card row mid"><div class="grow bar-total">Weights add up to ' + num(wsum, 4) + '%</div>' + btn('Add a part', 'addComp') + '</div>' +
+      '<div class="row">' + btn('Next: bonus', 'go', { step: 'bonus' }, 'primary') + '</div>';
+  }
+
+  /* ================= step 4: bonus ================= */
+
+  function bonusCard(b, n) {
+    const f = S.files[b.slot];
+    const mine = S.res.issues.filter(x => x.bonus === n && x.step === 'bonus');
+    let h = '<div class="card"><div class="row">' + field('Name', inp('scheme.bonus.items.' + n + '.name', b.name), 'grow') +
+      field('How it is counted', '<select data-change="bonusType" data-n="' + n + '">' + opt('columns', 'Add up score columns', b.type) + opt('lookup', 'Points listed per student in a sheet', b.type) +
+        opt('count', 'Count how many times a student appears', b.type) + '</select>') +
+      field('File', slotSelect('scheme.bonus.items.' + n + '.slot', b.slot)) +
+      field(b.type === 'count' ? 'Points per appearance' : 'Multiply by', inp('scheme.bonus.items.' + n + '.scale', b.scale, { cls: 'num', num: true })) +
+      btn('Remove', 'rmBonus', { n }, 'danger') + '</div>' + mine.map(x => issueHtml(x, 'bonus')).join('');
+    if (b.type === 'columns') {
+      h += '<h4>Columns (' + b.cols.length + ')</h4><div class="chips">' + b.cols.map((x, k) => '<span class="chip' + (f && f.table.headers.indexOf(x) < 0 ? ' lost' : '') + '">' + esc(x) +
+        (f && f.table.headers.indexOf(x) < 0 ? ' (not in file)' : '') + '<button data-act="rmCol" data-kind="b" data-n="' + n + '" data-k="' + k + '" aria-label="Remove ' + esc(x) + '">×</button></span>').join('') +
+        btn(S.ui.picker === 'b' + n ? 'Hide columns' : 'Choose columns', 'picker', { id: 'b' + n }) + '</div>';
+      if (S.ui.picker === 'b' + n) h += pickerHtml('b', n, b.slot, b.cols);
+    } else if (f) {
+      const heads = f.table.headers;
+      if (b.type === 'lookup') h += '<div class="row mt">' + field('Column that holds the points', '<select data-set="scheme.bonus.items.' + n + '.valueHeader" data-null class="' + (b.valueHeader ? '' : 'bad') + '">' +
+        opt('', 'Choose a column…', b.valueHeader) + heads.map(x => opt(x, x, b.valueHeader)).join('') + '</select>') + '</div>';
+      else h += '<div class="row mt">' + field('Count at most once per', '<select data-set="scheme.bonus.items.' + n + '.distinctHeader" data-null>' + opt('', 'every row counts', b.distinctHeader) +
+        heads.map(x => opt(x, 'different "' + x + '"', b.distinctHeader)).join('') + '</select>') + '</div>';
+    } else h += '<p class="muted small mt">Add this file on the Score files step.</p>';
+    return h + '</div>';
+  }
+
+  function viewBonus() {
+    const sc = S.scheme, r = sc.bonus.rule, st = S.res.stats, low = sc.scale[sc.scale.length - 1];
+    const radio = (v, label) => '<label class="row mid" style="gap:8px"><input type="radio" name="bmode" data-set="scheme.bonus.rule.mode" value="' + v + '"' + (r.mode === v ? ' checked' : '') + '> ' + label + '</label>';
+    let rule = '<div class="card"><h3>What the bonus does</h3>' + radio('none', 'Nothing. Bonus points are only reported.') + radio('step', 'It raises the letter grade when a student has enough bonus points.') +
+      radio('points', 'It adds to the course percentage.');
+    if (r.mode === 'step') {
+      rule += '<div class="sentence mt">If total bonus is <select data-set="scheme.bonus.rule.op">' + opt('>', 'more than', r.op) + opt('>=', 'at least', r.op) + '</select> ' +
+        inp('scheme.bonus.rule.threshold', r.threshold, { cls: 'num', num: true, nul: true }) + ' points, the letter moves up ' + inp('scheme.bonus.rule.steps', r.steps, { cls: 'num', num: true }) + ' step(s).</div>' +
+        '<div class="sentence">A student with the lowest letter (' + esc(low ? low.letter : '') + ') and enough bonus <select data-change="bumpSel" class="' + (r.bumpLowest == null ? 'bad' : '') + '">' +
+        opt('', 'not decided yet', r.bumpLowest == null ? '' : r.bumpLowest ? '1' : '0') + opt('1', 'also moves up', r.bumpLowest == null ? '' : r.bumpLowest ? '1' : '0') + opt('0', 'stays at ' + (low ? low.letter : ''), r.bumpLowest == null ? '' : r.bumpLowest ? '1' : '0') + '</select>.</div>';
+      if (st && st.graded) rule += '<p class="small muted">' + st.qualifies + ' of ' + st.graded + ' students have enough bonus. ' + st.bumped + ' letters go up.</p>';
+    } else if (r.mode === 'points') {
+      rule += '<div class="sentence mt">Each bonus point adds ' + inp('scheme.bonus.rule.pointsPer', r.pointsPer, { cls: 'num', num: true, nul: true }) + ' percentage points, up to ' +
+        inp('scheme.bonus.rule.cap', r.cap, { cls: 'num', num: true, nul: true, ph: 'no limit' }) + ' percentage points.</div>';
+    }
+    rule += '</div>';
+    const bonusVals = S.res.students.filter(x => !x.excluded && !x.isTest && x.bonus.total != null).map(x => x.bonus.total);
+    return head('Bonus', 'Bonus points come from things outside the weighted grade: handouts, section attendance, review sessions. Say where they come from, then what they do.') +
+      S.res.issues.filter(x => x.step === 'bonus' && x.bonus == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') +
+      sc.bonus.items.map(bonusCard).join('') + '<div class="row" style="margin-bottom:14px">' + btn('Add a bonus source', 'addBonus') + '</div>' + rule +
+      (bonusVals.length && sc.bonus.items.length ? '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount' + (r.mode === 'step' && isFinite(Number(r.threshold)) && r.threshold !== '' && r.threshold != null ? ', and where the cutoff sits' : '') + '</div>' + bonusChart(bonusVals) + '</div>' : '') +
+      '<div class="row">' + btn('Next: letter grades', 'go', { step: 'scale' }, 'primary') + '</div>';
+  }
+
+  /* ================= step 5: letter grades ================= */
+
+  function viewScale() {
+    const sc = S.scheme, lc = S.res.letterCounts || [];
+    const rows = sc.scale.map((row, i) => '<tr><td>' + inp('scheme.scale.' + i + '.letter', row.letter, { cls: 'short' }) + '</td><td>' +
+      (i === sc.scale.length - 1 ? '<span class="muted">everything below</span>' : inp('scheme.scale.' + i + '.min', row.min, { cls: 'num', num: true }) + ' % and up') + '</td><td class="n">' +
+      (lc[i] ? lc[i].after : '') + '</td><td>' + (sc.scale.length > 2 ? '<button class="btn ghost danger" data-act="rmScale" data-i="' + i + '">Remove</button>' : '') + '</td></tr>').join('');
+    return head('Letter grades', 'Set the cutoff for each letter. A grade exactly on a cutoff gets that letter.') + issuesFor('scale') +
+      '<div class="card"><div class="scroll"><table><thead><tr><th>Letter</th><th>Cutoff</th><th class="n">Students</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="row mt">' + btn('Add a letter above the lowest', 'addScale') + btn('Reset to the standard scale', 'resetScale') + '</div></div>' +
+      '<div class="card"><h3>Rounding</h3><div class="sentence">Before choosing the letter, <select data-set="scheme.rounding.mode">' + opt('none', 'use the exact percentage', sc.rounding.mode) + opt('round', 'round the percentage', sc.rounding.mode) + '</select>' +
+      (sc.rounding.mode === 'round' ? ' to ' + inp('scheme.rounding.decimals', sc.rounding.decimals, { cls: 'num', num: true }) + ' decimal place(s).' : '') + '</div>' +
+      '<div class="sentence">Mark students who are within ' + inp('scheme.nearMargin', sc.nearMargin, { cls: 'num', num: true }) + ' percentage points below a cutoff, so you can look at them.</div></div>' +
+      (S.res.stats && S.res.stats.percent.n ? '<div class="card chart wide"><h3>Where the cutoffs fall</h3><div class="sub">Course grade before bonus, one bar per percentage point</div>' + curveChart() + '</div>' : '') +
+      '<div class="row">' + btn('Next: review', 'go', { step: 'review' }, 'primary') + '</div>';
+  }
+
+  /* ================= charts ================= */
+
+  function bar(x, y, w, hgt, cls) {
+    if (hgt <= 0) return '';
+    const y0 = y + hgt, r = Math.min(4, w / 2, hgt);
+    return '<path class="' + cls + '" d="M' + x + ',' + y0 + 'V' + (y + r) + 'Q' + x + ',' + y + ' ' + (x + r) + ',' + y + 'H' + (x + w - r) + 'Q' + (x + w) + ',' + y + ' ' + (x + w) + ',' + (y + r) + 'V' + y0 + 'Z"/>';
+  }
+  function yTicks(max) {
+    max = Math.max(1, max);
+    const raw = max / 4, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = Math.max(1, [1, 2, 5, 10].map(m => m * pow).find(s => s >= raw));
+    const top = Math.ceil(max / step) * step, out = [];
+    for (let v = 0; v <= top + 1e-9; v += step) out.push(v);
+    return { top, ticks: out };
+  }
+
+  /** Histogram with optional letter bands, cutoff lines and one marked value. */
+  function histogram(values, o) {
+    const W = o.W || 520, H = o.H || 230, m = { l: 34, r: 12, t: 26, b: 30 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+    const n = Math.max(1, Math.round((o.hi - o.lo) / o.bin));
+    const counts = new Array(n).fill(0);
+    values.forEach(v => { counts[Math.max(0, Math.min(n - 1, Math.floor((v - o.lo + 1e-9) / o.bin)))]++; });
+    const yt = yTicks(Math.max.apply(null, counts));
+    const X = v => m.l + (v - o.lo) / (o.hi - o.lo) * pw, Y = c => m.t + ph - c / yt.top * ph;
+    const bw = pw / n, w = Math.max(1, Math.min(24, bw - 2));
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(o.label) + '">';
+    yt.ticks.forEach(t => { s += '<line class="grid" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + Y(t) + '" y2="' + Y(t) + '"/><text x="' + (m.l - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end">' + t + '</text>'; });
+    (o.cuts || []).forEach(c => { if (c > o.lo && c < o.hi) s += '<line class="cut" x1="' + X(c) + '" x2="' + X(c) + '" y1="' + (m.t - 4) + '" y2="' + (m.t + ph) + '"/>'; });
+    (o.bands || []).forEach(b => { const a = Math.max(b.from, o.lo), z = Math.min(b.to, o.hi); if (X(z) - X(a) >= 15) s += '<text class="band" x="' + (X(a) + X(z)) / 2 + '" y="' + (m.t - 10) + '" text-anchor="middle">' + esc(b.label) + '</text>'; });
+    counts.forEach((c, i) => {
+      const x = m.l + i * bw + (bw - w) / 2, from = o.lo + i * o.bin, to = from + o.bin;
+      s += bar(x, Y(c), w, m.t + ph - Y(c), 's1') + '<rect class="hit" x="' + (m.l + i * bw) + '" y="' + m.t + '" width="' + bw + '" height="' + ph + '" data-tip="' +
+        esc(num(from, 2) + (o.bin === 1 && !o.unit ? '' : ' to ' + num(to, 2)) + (o.unit || '') + ': ' + plural(c, 'student')) + '"/>';
+    });
+    s += '<line class="base" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + (m.t + ph) + '" y2="' + (m.t + ph) + '"/>';
+    const xs = o.xstep || 10;
+    for (let v = Math.ceil(o.lo / xs) * xs; v <= o.hi + 1e-9; v += xs) s += '<text x="' + X(v) + '" y="' + (H - 10) + '" text-anchor="middle">' + v + (o.unit || '') + '</text>';
+    if (o.mark && o.mark.x >= o.lo && o.mark.x <= o.hi) s += '<line class="mark" x1="' + X(o.mark.x) + '" x2="' + X(o.mark.x) + '" y1="' + (m.t - 2) + '" y2="' + (m.t + ph) + '"/><text class="val" x="' +
+      (X(o.mark.x) + 5) + '" y="' + (m.t + 8) + '">' + esc(o.mark.label) + '</text>';
+    return '<div class="plotwrap">' + s + '</svg></div>';
+  }
+
+  function curveChart() {
+    const sc = S.scheme, vals = S.res.students.filter(x => !x.excluded && !x.isTest && x.percent != null).map(x => x.percent);
+    if (!vals.length) return '<p class="muted">Nothing to show yet.</p>';
+    const mins = sc.scale.map(r => Number(r.min)).filter(isFinite);
+    const lowestCut = mins.length > 1 ? mins[mins.length - 2] : 0;
+    const lo = Math.max(0, Math.floor(Math.min(Math.min.apply(null, vals), lowestCut - 10) / 10) * 10);
+    const hi = Math.max(100, Math.ceil(Math.max.apply(null, vals) / 10) * 10);
+    const bands = sc.scale.map((r, i) => ({ label: r.letter, from: i === sc.scale.length - 1 ? lo : Number(r.min), to: i === 0 ? hi : Number(sc.scale[i - 1].min) }));
+    return histogram(vals, { W: 1000, H: 270, lo, hi, bin: 1, unit: '%', cuts: mins.slice(0, -1), bands, label: 'Histogram of course grades with the letter cutoffs' });
+  }
+
+  function bonusChart(vals) {
+    const r = S.scheme.bonus.rule, t = r.mode === 'step' && r.threshold !== '' && r.threshold != null && isFinite(Number(r.threshold)) ? Number(r.threshold) : null;
+    const max = Math.max(Math.max.apply(null, vals), t == null ? 0 : t + 2, 5);
+    const bin = max <= 60 ? 1 : max <= 120 ? 2 : max <= 300 ? 5 : Math.ceil(max / 60);
+    const hi = Math.ceil((max + bin) / (bin * 5)) * bin * 5;
+    return histogram(vals, { lo: 0, hi, bin, xstep: hi <= 60 ? 5 : hi <= 120 ? 10 : Math.ceil(hi / 12 / 5) * 5, mark: t == null ? null : { x: t, label: 'cutoff ' + num(t, 2) }, label: 'Histogram of total bonus points' });
+  }
+
+  function letterChart() {
+    const lc = S.res.letterCounts, two = S.scheme.bonus.rule.mode !== 'none';
+    const W = 520, H = 230, m = { l: 34, r: 12, t: 18, b: 30 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+    const yt = yTicks(Math.max.apply(null, lc.map(x => Math.max(x.before, x.after))));
+    const Y = c => m.t + ph - c / yt.top * ph, gw = pw / lc.length;
+    const w = Math.max(3, Math.min(24, (gw - 10 - (two ? 2 : 0)) / (two ? 2 : 1)));
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Number of students with each letter grade">';
+    yt.ticks.forEach(t => { s += '<line class="grid" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + Y(t) + '" y2="' + Y(t) + '"/><text x="' + (m.l - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end">' + t + '</text>'; });
+    lc.forEach((x, i) => {
+      const cx = m.l + i * gw + gw / 2, x0 = two ? cx - w - 1 : cx - w / 2;
+      if (two) s += bar(x0, Y(x.before), w, m.t + ph - Y(x.before), 's2');
+      const xa = two ? cx + 1 : x0;
+      s += bar(xa, Y(x.after), w, m.t + ph - Y(x.after), 's1');
+      if (x.after) s += '<text class="val" x="' + (xa + w / 2) + '" y="' + (Y(x.after) - 5) + '" text-anchor="middle">' + x.after + '</text>';
+      s += '<text x="' + cx + '" y="' + (H - 10) + '" text-anchor="middle" class="band">' + esc(x.letter) + '</text><rect class="hit" x="' + (m.l + i * gw) + '" y="' + m.t + '" width="' + gw + '" height="' + ph + '" data-tip="' +
+        esc(x.letter + (two ? ': ' + x.before + ' before bonus, ' + x.after + ' final' : ': ' + plural(x.after, 'student'))) + '"/>';
+    });
+    s += '<line class="base" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + (m.t + ph) + '" y2="' + (m.t + ph) + '"/></svg>';
+    const table = '<details class="nums"><summary>Show the numbers</summary><table><thead><tr><th>Letter</th><th class="n">Cutoff</th>' + (two ? '<th class="n">Before bonus</th>' : '') + '<th class="n">Final</th></tr></thead><tbody>' +
+      lc.map(x => '<tr><td>' + esc(x.letter) + '</td><td class="n">' + num(x.min, 2) + '%</td>' + (two ? '<td class="n">' + x.before + '</td>' : '') + '<td class="n">' + x.after + '</td></tr>').join('') + '</tbody></table></details>';
+    return (two ? '<div class="legend"><span><i style="background:var(--series-2)"></i>Before bonus</span><span><i style="background:var(--series-1)"></i>Final</span></div>' : '') +
+      '<div class="plotwrap">' + s + '</div>' + table;
+  }
+
+  function boxChart() {
+    const comps = S.scheme.components.filter(c => S.res.stats.comps[c.id] && S.res.stats.comps[c.id].n);
+    if (!comps.length) return '<p class="muted">Nothing to show yet.</p>';
+    const W = 520, rowH = 34, m = { l: 150, r: 16, t: 8, b: 26 }, pw = W - m.l - m.r, H = m.t + m.b + rowH * comps.length;
+    const xmax = Math.max(100, Math.ceil(Math.max.apply(null, comps.map(c => S.res.stats.comps[c.id].max * 100)) / 10) * 10);
+    const X = v => m.l + v * 100 / xmax * pw;
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Spread of scores for each part of the grade">';
+    for (let v = 0; v <= xmax; v += 20) s += '<line class="grid" x1="' + X(v / 100) + '" x2="' + X(v / 100) + '" y1="' + m.t + '" y2="' + (H - m.b) + '"/><text x="' + X(v / 100) + '" y="' + (H - 8) + '" text-anchor="middle">' + v + '%</text>';
+    comps.forEach((c, i) => {
+      const st = S.res.stats.comps[c.id], y = m.t + i * rowH + rowH / 2, name = c.name || c.id;
+      s += '<text class="band" x="' + (m.l - 10) + '" y="' + (y + 4) + '" text-anchor="end">' + esc(name.length > 21 ? name.slice(0, 20) + '…' : name) + '</text>' +
+        '<line class="s1l" x1="' + X(st.min) + '" x2="' + X(st.max) + '" y1="' + y + '" y2="' + y + '"/>' +
+        '<rect class="s1" x="' + X(st.q1) + '" y="' + (y - 7) + '" width="' + Math.max(2, X(st.q3) - X(st.q1)) + '" height="14" rx="3"/>' +
+        '<rect class="surface" x="' + (X(st.median) - 1) + '" y="' + (y - 7) + '" width="2" height="14"/>' +
+        '<circle class="surface" cx="' + X(st.mean) + '" cy="' + y + '" r="6"/><circle class="ink" cx="' + X(st.mean) + '" cy="' + y + '" r="4"/>' +
+        '<rect class="hit" x="' + m.l + '" y="' + (y - rowH / 2) + '" width="' + pw + '" height="' + rowH + '" data-tip="' + esc(name + '\nAverage ' + pct(st.mean) + '\nMedian ' + pct(st.median) +
+          '\nMiddle half ' + pct(st.q1) + ' to ' + pct(st.q3) + '\nLowest ' + pct(st.min) + ', highest ' + pct(st.max)) + '"/>';
+    });
+    const table = '<details class="nums"><summary>Show the numbers</summary><table><thead><tr><th>Part</th><th class="n">Average</th><th class="n">Median</th><th class="n">Lowest</th><th class="n">Highest</th><th class="n">Std. dev.</th></tr></thead><tbody>' +
+      comps.map(c => { const st = S.res.stats.comps[c.id]; return '<tr><td>' + esc(c.name || c.id) + '</td><td class="n">' + pct(st.mean) + '</td><td class="n">' + pct(st.median) + '</td><td class="n">' + pct(st.min) + '</td><td class="n">' + pct(st.max) + '</td><td class="n">' + pct(st.sd) + '</td></tr>'; }).join('') + '</tbody></table></details>';
+    return '<div class="sub">Line: lowest to highest. Box: the middle half of the class. Gap in the box: median. Dot: average.</div><div class="plotwrap">' + s + '</svg></div>' + table;
+  }
+
+  /* ================= step 6: review ================= */
+
+  function tagsFor(r) {
+    const t = [];
+    if (r.excluded) t.push('<span class="tag">left out</span>');
+    else {
+      if (r.percent == null || r.finalLetterIdx == null) t.push('<span class="tag bad">not computed yet</span>');
+      if (r.bumped) t.push('<span class="tag up">raised by bonus</span>');
+      if (r.near) t.push('<span class="tag near">' + num(r.near.gap, 2) + ' below ' + esc(r.near.letter) + '</span>');
+      Object.keys(r.comps).forEach(id => { if (r.comps[id].note) t.push('<span class="tag">' + esc(r.comps[id].note) + '</span>'); });
+    }
+    return t.join('');
+  }
+
+  function tableBody() {
+    const sc = S.scheme, q = S.ui.q.trim().toLowerCase(), f = S.ui.filter, k = S.ui.sort.k, d = S.ui.sort.d;
+    let rows = S.res.students.filter(r => {
+      if (q && (r.name + ' ' + r.ids.sisLoginId + ' ' + r.ids.sisUserId + ' ' + r.section).toLowerCase().indexOf(q) < 0) return false;
+      if (f === 'bumped') return r.bumped;
+      if (f === 'near') return !!r.near;
+      if (f === 'notes') return !r.excluded && Object.keys(r.comps).some(id => r.comps[id].note);
+      if (f === 'out') return r.excluded;
+      if (f === 'open') return !r.excluded && (r.percent == null || r.finalLetterIdx == null);
+      return true;
+    });
+    const val = r => k === 'name' ? r.name.toLowerCase() : k === 'section' ? r.section : k === 'percent' ? r.percent : k === 'bonus' ? r.bonus.total :
+      k === 'letter' ? (r.letterIdx == null ? null : -r.letterIdx) : k === 'final' ? (r.finalLetterIdx == null ? null : -r.finalLetterIdx) : (r.comps[k.slice(2)] ? r.comps[k.slice(2)].value : null);
+    rows = rows.slice().sort((a, b) => {
+      const x = val(a), y = val(b);
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return (x < y ? -1 : x > y ? 1 : 0) * d;
+    });
+    if (!rows.length) return '<tr><td colspan="' + (8 + sc.components.length) + '" class="muted">No students match.</td></tr>';
+    return rows.map(r => '<tr class="click' + (r.excluded ? ' out' : '') + '" data-act="detail" data-i="' + r.i + '"><td><input type="checkbox" data-change="include" data-i="' + r.i + '"' + (r.excluded ? '' : ' checked') +
+      ' aria-label="Include ' + esc(r.name) + ' in the upload"></td><td class="name">' + esc(r.name) + '<div class="small muted">' + esc(r.ids.sisLoginId || r.ids.sisUserId || r.ids.id) + '</div></td>' +
+      sc.components.map(c => '<td class="n">' + (r.comps[c.id] ? pct(r.comps[c.id].value) : '–') + '</td>').join('') +
+      '<td class="n"><b>' + (r.percent == null ? '–' : num(r.percent, 2) + '%') + '</b></td><td>' + esc(r.letter) + '</td><td class="n">' + num(r.bonus.total, 2) + '</td><td><b>' + esc(r.finalLetter) + '</b></td><td>' + tagsFor(r) + '</td></tr>').join('');
+  }
+
+  function viewReview() {
+    const sc = S.scheme, st = S.res.stats;
+    let h = head('Review', 'Check the whole class before anything goes to Canvas. Click a student to see exactly how their grade was worked out.');
+    if (!S.roster) return h + issuesFor('roster');
+    h += openQuestions('review');
+    if (S.res.ready) h += '<div class="issue good"><div class="ico" aria-hidden="true">✅</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
+    const notes = S.res.issues.filter(x => x.level === 'info');
+    if (notes.length) h += '<details class="card nums" style="margin-top:0"><summary>' + plural(notes.length, 'note') + ' about the data (nothing you have to do)</summary><div class="mt">' + notes.map(x => issueHtml(x, 'review')).join('') + '</div></details>';
+    const p = st.percent;
+    if (p && p.n) {
+      h += '<div class="tiles"><div class="tile"><div class="k">Students graded</div><div class="v">' + st.graded + '</div><div class="s">' + st.excluded + ' left out</div></div>' +
+        '<div class="tile"><div class="k">Class average</div><div class="v">' + num(p.mean, 1) + '%</div><div class="s">std. dev. ' + num(p.sd, 1) + '</div></div>' +
+        '<div class="tile"><div class="k">Median</div><div class="v">' + num(p.median, 1) + '%</div><div class="s">middle half ' + num(p.q1, 1) + ' to ' + num(p.q3, 1) + '</div></div>' +
+        '<div class="tile"><div class="k">Lowest to highest</div><div class="v">' + num(p.min, 0) + ' – ' + num(p.max, 0) + '%</div><div class="s">course grade before bonus</div></div>' +
+        (sc.bonus.rule.mode !== 'none' ? '<div class="tile"><div class="k">Letters raised by bonus</div><div class="v">' + st.bumped + '</div><div class="s">' + (sc.bonus.rule.mode === 'step' ? st.qualifies + ' passed the bonus cutoff' : 'bonus adds to the percentage') + '</div></div>' : '') +
+        '<div class="tile"><div class="k">Close to a cutoff</div><div class="v">' + st.near + '</div><div class="s">within ' + esc(sc.nearMargin) + ' points below</div></div></div>';
+      h += '<div class="charts"><div class="card chart wide"><h3>Grade curve</h3><div class="sub">Course grade before bonus, one bar per percentage point, with the letter cutoffs</div>' + curveChart() + '</div>' +
+        '<div class="card chart"><h3>Letter grades</h3><div class="sub">How many students get each letter</div>' + letterChart() + '</div>' +
+        '<div class="card chart"><h3>Each part of the grade</h3>' + boxChart() + '</div>';
+      const bv = S.res.students.filter(x => !x.excluded && !x.isTest && x.bonus.total != null).map(x => x.bonus.total);
+      if (sc.bonus.items.length && bv.length) h += '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount</div>' + bonusChart(bv) + '</div>';
+      h += '</div>';
+    }
+    const th = (k, label, cls) => '<th class="' + (cls || '') + '"><button data-act="sort" data-k="' + esc(k) + '">' + esc(label) + (S.ui.sort.k === k ? (S.ui.sort.d > 0 ? ' ▲' : ' ▼') : '') + '</button></th>';
+    h += '<div class="card"><div class="row mid" style="margin-bottom:10px"><h3 class="grow" style="margin:0">Every student</h3><input data-search placeholder="Search name or ID" value="' + esc(S.ui.q) + '" aria-label="Search students">' +
+      '<select data-change="filter" aria-label="Show">' + [['all', 'Everyone'], ['bumped', 'Raised by bonus'], ['near', 'Close to a cutoff'], ['notes', 'Has a note'], ['open', 'Not computed yet'], ['out', 'Left out']].map(([v, l]) => opt(v, l, S.ui.filter)).join('') + '</select></div>' +
+      '<div class="scroll tall" data-keep="students"><table><thead><tr><th title="Untick to leave a student out of the upload">In upload</th>' + th('name', 'Student') + sc.components.map(c => th('c:' + c.id, c.id, 'n')).join('') +
+      th('percent', 'Grade', 'n') + th('letter', 'Letter') + th('bonus', 'Bonus', 'n') + th('final', 'Final') + '<th>Notes</th></tr></thead><tbody id="tbody">' + tableBody() + '</tbody></table></div></div>';
+    return h + '<div class="row">' + btn('Next: send to Canvas', 'go', { step: 'export' }, 'primary') + '</div>';
+  }
+
+  function showDetail(i) {
+    const r = S.res.students[i], sc = S.scheme;
+    let h = '<dl class="kv"><dt>SIS Login ID</dt><dd>' + esc(r.ids.sisLoginId || '–') + '</dd><dt>SIS User ID</dt><dd>' + esc(r.ids.sisUserId || '–') + '</dd><dt>Section</dt><dd>' + esc(r.section || '–') + '</dd></dl>';
+    if (r.excluded) return dialog(r.name, h + '<p class="mt">This student is left out of the upload.</p>');
+    h += '<h4>Parts of the grade</h4><table><thead><tr><th>Part</th><th>How it was worked out</th><th class="n">Result</th><th class="n">Weight</th><th class="n">Adds</th></tr></thead><tbody>';
+    sc.components.forEach(c => {
+      const x = r.comps[c.id];
+      let how = '';
+      if (!x) how = 'not computed';
+      else if (c.type === 'formula') how = esc(c.formula);
+      else how = x.detail.map(d => '<span class="tag' + (x.dropped.indexOf(d.h) >= 0 ? ' near' : '') + '">' + esc(d.h) + ' ' + (d.v == null ? '?' : num(d.v, 2)) + '/' + num(d.max, 2) + (d.blank ? ' (blank)' : '') + (x.dropped.indexOf(d.h) >= 0 ? ' dropped' : '') + '</span>').join('') +
+        (x.points != null ? '<div class="small muted">' + num(x.points, 2) + ' out of ' + num(x.denom, 2) + '</div>' : '') + (x.note ? '<div class="small">' + esc(x.note) + '</div>' : '');
+      const w = Number(c.weight) || 0;
+      h += '<tr><td>' + esc(c.name || c.id) + '<div class="small muted">' + esc(c.id) + '</div></td><td>' + how + '</td><td class="n">' + (x ? pct(x.value) : '–') + '</td><td class="n">' + num(w, 2) + '%</td><td class="n">' + (x && x.value != null && w ? num(w * x.value, 2) : '–') + '</td></tr>';
+    });
+    h += '<tr><td colspan="4"><b>Course grade</b></td><td class="n"><b>' + (r.percent == null ? '–' : num(r.percent, 4) + '%') + '</b></td></tr></tbody></table>';
+    h += '<p class="mt">Letter before bonus: <b>' + esc(r.letter || '–') + '</b></p>';
+    if (sc.bonus.items.length) {
+      h += '<h4>Bonus</h4><table><tbody>' + sc.bonus.items.map(b => { const x = r.bonus.items[b.id]; return '<tr><td>' + esc(b.name) + '</td><td class="n">' + (x ? num(x.raw, 2) + ' × ' + num(Number(b.scale), 2) + ' = ' + num(x.worth, 2) : '–') + '</td></tr>'; }).join('') +
+        '<tr><td><b>Total bonus</b></td><td class="n"><b>' + num(r.bonus.total, 2) + '</b></td></tr></tbody></table>';
+      const rule = sc.bonus.rule;
+      if (rule.mode === 'step') h += '<p class="mt">' + (r.qualifies ? 'This is ' + (rule.op === '>=' ? 'at least ' : 'more than ') + esc(rule.threshold) + ', so the bonus applies' + (r.bumped ? ' and the letter moves up.' : ', but the letter does not move.') : 'This is not ' + (rule.op === '>=' ? 'at least ' : 'more than ') + esc(rule.threshold) + ', so the letter stays.') + '</p>';
+      if (rule.mode === 'points') h += '<p class="mt">The bonus adds ' + num(r.bonusPct, 2) + ' percentage points, giving ' + (r.finalPercent == null ? '–' : num(r.finalPercent, 4) + '%') + '.</p>';
+    }
+    h += '<p class="mt" style="font-size:18px">Final letter: <b>' + esc(r.finalLetter || '–') + '</b> ' + tagsFor(r) + '</p>';
+    dialog(r.name, h);
+  }
+
+  /* ================= step 7: send to Canvas ================= */
+
+  function kindOptions(cur) {
+    const sc = S.scheme, o = [opt('none', 'Leave unchanged', cur)];
+    sc.components.forEach(c => o.push(opt('component:' + c.id, (c.name || c.id) + ' (' + c.id + ')', cur)));
+    o.push(opt('percent', sc.bonus.rule.mode === 'points' ? 'Course grade % before bonus' : 'Course grade %', cur));
+    if (sc.bonus.rule.mode === 'points') o.push(opt('finalPercent', 'Course grade % with bonus', cur));
+    o.push(opt('letter', sc.bonus.rule.mode === 'none' ? 'Letter grade' : 'Letter before bonus', cur));
+    if (sc.bonus.rule.mode !== 'none') o.push(opt('finalLetter', 'Final letter (with bonus)', cur));
+    o.push(opt('bonus', 'Total bonus points', cur));
+    return o.join('');
+  }
+  const kindValue = e => (!e || !e.kind || e.kind === 'none' ? 'none' : e.kind === 'component' ? 'component:' + e.comp : e.kind);
+  const numericKind = k => k === 'component' || k === 'percent' || k === 'finalPercent';
+
+  function viewExport() {
+    const sc = S.scheme;
+    let h = head('Send to Canvas', 'Choose which result goes into which Canvas column, then download the file and import it in Canvas.');
+    if (!S.roster) return h + issuesFor('roster');
+    const as = S.roster.assignments.filter(a => !a.readOnly && !a.blankHeader);
+    h += '<div class="card"><h3>Canvas columns</h3><div class="scroll"><table><thead><tr><th>Canvas column</th><th class="n">Points possible</th><th>What goes in it</th><th>Scaled to</th></tr></thead><tbody>' +
+      as.map(a => {
+        const n = sc.export.findIndex(e => !e.isNew && e.c === a.c), e = n >= 0 ? sc.export[n] : null;
+        return '<tr><td>' + esc(a.name) + (a.canvasId ? ' <span class="muted small">#' + esc(a.canvasId) + '</span>' : '') + '</td><td class="n">' + (a.points == null ? '–' : num(a.points, 2)) + '</td><td><select data-change="mapKind" data-c="' + a.c + '">' +
+          kindOptions(kindValue(e)) + '</select></td><td>' + (e && numericKind(e.kind) ? inp('scheme.export.' + n + '.outOf', e.outOf, { cls: 'num', num: true, nul: true }) + ' points' : '') + '</td></tr>';
+      }).join('') +
+      sc.export.map((e, n) => !e.isNew ? '' : '<tr><td>' + inp('scheme.export.' + n + '.name', e.name, { ph: 'New column name' }) + ' <span class="tag">new in Canvas</span></td><td class="n">–</td><td><select data-change="mapKindNew" data-n="' + n + '">' +
+        kindOptions(kindValue(e)) + '</select> ' + btn('Remove', 'rmExport', { n }, 'ghost danger') + '</td><td>' + (numericKind(e.kind) ? inp('scheme.export.' + n + '.outOf', e.outOf, { cls: 'num', num: true, nul: true }) + ' points' : '') + '</td></tr>').join('') +
+      '</tbody></table></div><div class="row mt">' + btn('Add a column that is not in Canvas yet', 'addExport') +
+      '<label class="row mid small" style="gap:8px">Decimal places in the file ' + inp('scheme.exportDecimals', sc.exportDecimals, { cls: 'num', num: true }) + '</label></div>' +
+      '<p class="small muted mt">Columns set to "Leave unchanged" are not in the file, so Canvas keeps whatever is there. Read-only totals from Canvas are never written.</p></div>';
+    h += issuesFor('export');
+    const others = S.res.issues.filter(i => i.level !== 'info' && i.step !== 'export');
+    if (others.length) h += '<div class="card"><h3>' + plural(others.length, 'open question') + ' on earlier steps</h3>' + others.sort((a, b) => rank[a.level] - rank[b.level]).map(i => issueHtml(i, 'export')).join('') + '</div>';
+
+    const mapped = sc.export.filter(e => e.kind && e.kind !== 'none');
+    const ex = mapped.length ? GB.buildCanvasCSV(stateForEngine(), S.res) : null;
+    h += '<div class="card"><h3>The file</h3>';
+    if (ex) {
+      h += '<p>' + (S.res.ready ? '<b>' + plural(ex.count, 'student') + '</b> will be updated in ' + plural(mapped.length, 'column') + '.' : 'Answer the open questions above to unlock the download.') +
+        (ex.skipped.length && S.res.ready ? ' ' + plural(ex.skipped.length, 'student') + ' skipped because a value is unknown.' : '') + '</p>' +
+        '<div class="scroll mt"><table><tbody>' + ex.rows.slice(0, 8).map((r, i) => '<tr>' + r.map(c => (i === 0 ? '<th>' : '<td>') + esc(c) + (i === 0 ? '</th>' : '</td>')).join('') + '</tr>').join('') + '</tbody></table></div>' +
+        (ex.rows.length > 8 ? '<p class="small muted">First rows shown. ' + (ex.rows.length - 8) + ' more in the file.</p>' : '');
+    } else h += '<p class="muted">Map at least one column to see the file.</p>';
+    h += '<div class="row mt"><button class="btn primary big" data-act="dlCanvas"' + (S.res.ready && ex ? '' : ' disabled') + '>Download the Canvas file</button>' +
+      '<button class="btn big" data-act="dlResults"' + (S.res.students.length ? '' : ' disabled') + '>Download the full results</button></div>' +
+      '<p class="small muted mt">The full results file lists every number this page worked out, one row per student, for your records.</p></div>';
+    h += '<div class="card"><h3>Importing into Canvas</h3><ol class="how"><li>In Canvas, open <b>Grades</b>, then <b>Import</b>, and choose the downloaded file.</li>' +
+      '<li>Canvas shows every change before saving. Grades that would go <b>down</b> are marked in red. Read that screen.</li>' +
+      '<li>A column Canvas does not recognise is offered as a new assignment. Canvas asks how many points it is worth.</li>' +
+      '<li>Letters only import into a column whose "Display Grade as" is Letter Grade, using letters from that column’s grading scheme.</li>' +
+      '<li>Click <b>Save Changes</b>. Students see the new grades according to each column’s posting policy.</li></ol></div>';
+    return h;
+  }
+
+  /* ================= render ================= */
+
+  const VIEWS = { roster: viewRoster, files: viewFiles, formula: viewFormula, bonus: viewBonus, scale: viewScale, review: viewReview, export: viewExport };
+
+  function render() {
+    const keep = {};
+    document.querySelectorAll('[data-keep]').forEach(el => { keep[el.dataset.keep] = el.scrollTop; });
+    renderNav();
+    $('#main').innerHTML = VIEWS[S.step]();
+    document.querySelectorAll('[data-keep]').forEach(el => { if (keep[el.dataset.keep]) el.scrollTop = keep[el.dataset.keep]; });
+  }
+  function refresh() { S.res = GB.compute(stateForEngine()); persist(); render(); }
+  let pending = false;
+  function refreshSoon() {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      const a = document.activeElement;
+      const key = a && a.dataset ? (a.dataset.set ? '[data-set="' + a.dataset.set + '"]' : a.hasAttribute('data-pickq') ? '[data-pickq]' : a.hasAttribute('data-search') ? '[data-search]' : null) : null;
+      refresh();
+      if (key) { const el = document.querySelector(key); if (el && el.type !== 'radio') { el.focus(); if (el.select && el.tagName === 'INPUT' && el.type !== 'checkbox') { try { el.select(); } catch (e) { /* not selectable */ } } } }
+    }, 0);
+  }
+
+  function setPath(path, value) {
+    const parts = path.split('.');
+    let o = S;
+    for (let i = 0; i < parts.length - 1; i++) o = o[parts[i]];
+    o[parts[parts.length - 1]] = value;
+  }
+
+  function download(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+  const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+  const newId = (prefix, list) => { let n = list.length + 1; while (list.some(x => x.id === prefix + n)) n++; return prefix + n; };
+  const colsOf = (kind, n) => (kind === 'c' ? S.scheme.components[n].cols.map(x => x.h) : S.scheme.bonus.items[n].cols);
+  function setCols(kind, n, headers) {
+    if (kind === 'c') { const c = S.scheme.components[n], old = Object.fromEntries(c.cols.map(x => [x.h, x])); c.cols = headers.map(h => old[h] || { h, max: null }); }
+    else S.scheme.bonus.items[n].cols = headers;
+  }
+
+  /* ================= actions ================= */
+
+  const ACT = {
+    go: d => { S.step = d.step; S.ui.picker = null; render(); window.scrollTo(0, 0); },
+    closeDlg: () => $('#dlg').close(),
+    sample: () => loadSample(),
+    useTemplate: () => { S.scheme = GB.templateScheme(); S.welcome = false; refresh(); },
+    useBlank: () => { S.scheme = GB.blankScheme(); S.welcome = false; refresh(); },
+    pickSetup: () => $('#setupFile').click(),
+    saveSetup: () => download('grade_transfer_setup_' + today() + '.json', JSON.stringify(S.scheme, null, 2)),
+    startOver: () => {
+      if (!confirm('Remove the files you opened and start again? Your setup (weights, cutoffs, column choices) is kept.')) return;
+      S.rosterName = ''; S.rosterTable = null; S.roster = null; S.files = {}; S.excluded = {}; S.scheme = normalizeScheme(S.scheme); S.step = 'roster'; S.welcome = true;
+      refresh();
+    },
+    paste: d => {
+      dialog('Paste cells', '<p class="muted">Copy the cells in Excel or Google Sheets, including the row of column names, and paste them here.</p><textarea class="paste mt" id="pasteBox" aria-label="Pasted cells"></textarea><div class="row mt">' +
+        btn('Use these cells', 'pasteGo', { target: d.target }, 'primary') + '</div>');
+      $('#pasteBox').focus();
+    },
+    pasteGo: d => {
+      const p = GB.parseDelimited($('#pasteBox').value);
+      $('#dlg').close();
+      if (p.unterminatedQuote) return dialog('That could not be read', '<p>A quotation mark in the pasted text is never closed.</p>');
+      accept(d.target, 'pasted cells', p.rows);
+    },
+    clearRoster: () => { S.rosterName = ''; S.rosterTable = null; S.roster = null; S.excluded = {}; S.scheme.acks = {}; refresh(); },
+    clearSlot: d => { delete S.files[d.slot]; slotOf(d.slot).missingPolicy = null; refresh(); },
+    addSlot: () => { S.scheme.slots.push({ id: newId('s', S.scheme.slots), label: 'Another file', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null }); refresh(); },
+    rmSlot: d => { const s = S.scheme.slots[Number(d.i)]; delete S.files[s.id]; S.scheme.slots.splice(Number(d.i), 1); refresh(); },
+    ack: d => { S.scheme.acks[d.key] = true; refresh(); },
+    ignoreAll: d => { const lk = S.res.links[d.slot]; lk.unmatched.forEach(r => { S.files[d.slot].manual[r] = -1; }); refresh(); },
+    unignore: d => { const m = S.files[d.slot].manual; Object.keys(m).forEach(r => { if (m[r] < 0) delete m[r]; }); refresh(); },
+    missingZero: d => { slotOf(d.slot).missingPolicy = 'zero'; refresh(); },
+    missingUndo: d => { slotOf(d.slot).missingPolicy = null; refresh(); },
+    excludeMissing: d => { S.res.links[d.slot].missing.forEach(i => { S.excluded[i] = true; }); refresh(); },
+    excludeTest: () => { S.roster.students.forEach(s => { if (s.isTest) S.excluded[s.i] = true; }); refresh(); },
+    bumpLowest: d => { S.scheme.bonus.rule.bumpLowest = d.v === '1'; refresh(); },
+    showStudents: d => {
+      const is = S.res.issues.find(x => x.key === d.key);
+      if (is) dialog(is.title, '<ul>' + is.students.map(i => '<li>' + esc(S.roster.students[i].name) + ' <span class="muted">' + esc(S.roster.students[i].ids.sisLoginId) + '</span></li>').join('') + '</ul>');
+    },
+    addComp: () => { const id = newId('PART', S.scheme.components); S.scheme.components.push({ id, name: '', type: 'columns', slot: S.scheme.slots[0] ? S.scheme.slots[0].id : null, cols: [], denom: null, drop: 0, formula: '', weight: 0 }); refresh(); },
+    rmComp: d => { S.scheme.components.splice(Number(d.n), 1); S.ui.picker = null; refresh(); },
+    addBonus: () => { S.scheme.bonus.items.push({ id: newId('b', S.scheme.bonus.items), name: '', type: 'columns', slot: S.scheme.slots[0] ? S.scheme.slots[0].id : null, cols: [], valueHeader: null, distinctHeader: null, scale: 1 }); refresh(); },
+    rmBonus: d => { S.scheme.bonus.items.splice(Number(d.n), 1); S.ui.picker = null; refresh(); },
+    picker: d => { S.ui.picker = S.ui.picker === d.id ? null : d.id; S.ui.pickQ = ''; render(); },
+    pickDone: () => { S.ui.picker = null; render(); },
+    pickClear: d => { setCols(d.kind, Number(d.n), []); refresh(); },
+    pickShown: d => {
+      const shown = Array.from(document.querySelectorAll('.picker .list label:not(.hidden) input')).map(el => el.dataset.h);
+      const cur = colsOf(d.kind, Number(d.n));
+      setCols(d.kind, Number(d.n), cur.concat(shown.filter(h => cur.indexOf(h) < 0)));
+      refresh();
+    },
+    rmCol: d => { const cur = colsOf(d.kind, Number(d.n)).slice(); cur.splice(Number(d.k), 1); setCols(d.kind, Number(d.n), cur); refresh(); },
+    addScale: () => { const sc = S.scheme.scale; sc.splice(sc.length - 1, 0, { letter: '', min: '' }); refresh(); },
+    rmScale: d => { S.scheme.scale.splice(Number(d.i), 1); S.scheme.scale[S.scheme.scale.length - 1].min = 0; refresh(); },
+    resetScale: () => { S.scheme.scale = GB.defaultScale(); refresh(); },
+    sort: d => { S.ui.sort = S.ui.sort.k === d.k ? { k: d.k, d: -S.ui.sort.d } : { k: d.k, d: d.k === 'name' || d.k === 'section' ? 1 : -1 }; render(); },
+    detail: d => showDetail(Number(d.i)),
+    addExport: () => { S.scheme.export.push({ name: '', isNew: true, c: null, kind: 'percent', comp: null, outOf: 100, canvasPoints: null }); refresh(); },
+    rmExport: d => { S.scheme.export.splice(Number(d.n), 1); refresh(); },
+    dlCanvas: () => { if (!S.res.ready) return; download('canvas_upload_' + today() + '.csv', GB.buildCanvasCSV(stateForEngine(), S.res).csv); },
+    dlResults: () => download('grade_results_' + today() + '.csv', GB.buildResultsCSV(stateForEngine(), S.res))
+  };
+
+  function applyKind(e, value) {
+    if (value.indexOf('component:') === 0) { e.kind = 'component'; e.comp = value.slice(10); } else { e.kind = value; e.comp = null; }
+    if (numericKind(e.kind) && !(Number(e.outOf) > 0)) e.outOf = e.canvasPoints > 0 ? e.canvasPoints : 100;
+  }
+
+  const CHANGE = {
+    include: el => { if (el.checked) delete S.excluded[el.dataset.i]; else S.excluded[el.dataset.i] = true; },
+    headerRow: el => {
+      const slot = slotOf(el.dataset.slot), f = S.files[el.dataset.slot], v = Math.max(0, Math.floor(Number(el.value) || 0));
+      const t = GB.makeTable(f.rows, v);
+      if (!t) return;
+      slot.headerRow = v; slot.keyHeaders = null; slot.keyField = null;
+      f.table = t; f.an = GB.analyzeSource(t); f.manual = {};
+      autoKey(el.dataset.slot); autoValue(el.dataset.slot);
+    },
+    keyCols: el => { const slot = slotOf(el.dataset.slot); slot.keyHeaders = el.value ? JSON.parse(el.value) : null; S.files[el.dataset.slot].manual = {}; },
+    keyField: el => { slotOf(el.dataset.slot).keyField = el.value || null; S.files[el.dataset.slot].manual = {}; },
+    manual: el => { if (el.value !== '') S.files[el.dataset.slot].manual[el.dataset.row] = Number(el.value); },
+    compType: el => { S.scheme.components[Number(el.dataset.n)].type = el.value; S.ui.picker = null; },
+    bonusType: el => { S.scheme.bonus.items[Number(el.dataset.n)].type = el.value; S.ui.picker = null; if (S.files[S.scheme.bonus.items[Number(el.dataset.n)].slot]) autoValue(S.scheme.bonus.items[Number(el.dataset.n)].slot); },
+    bumpSel: el => { S.scheme.bonus.rule.bumpLowest = el.value === '' ? null : el.value === '1'; },
+    pickAll: el => { S.ui.pickAll = el.checked; },
+    pickCol: el => {
+      const kind = el.dataset.kind, n = Number(el.dataset.n), cur = colsOf(kind, n).slice(), i = cur.indexOf(el.dataset.h);
+      if (el.checked && i < 0) cur.push(el.dataset.h);
+      if (!el.checked && i >= 0) cur.splice(i, 1);
+      setCols(kind, n, cur);
+    },
+    filter: el => { S.ui.filter = el.value; },
+    mapKind: el => {
+      const c = Number(el.dataset.c), a = S.roster.assignments.find(x => x.c === c), ex = S.scheme.export;
+      const n = ex.findIndex(e => !e.isNew && e.c === c);
+      if (el.value === 'none') { if (n >= 0) ex.splice(n, 1); return; }
+      const e = n >= 0 ? ex[n] : { name: a.header, c, canvasPoints: a.points, isNew: false, kind: 'none', comp: null, outOf: a.points > 0 ? a.points : null };
+      applyKind(e, el.value);
+      if (n < 0) ex.push(e);
+    },
+    mapKindNew: el => { const e = S.scheme.export[Number(el.dataset.n)]; if (el.value === 'none') e.kind = 'none'; else applyKind(e, el.value); }
+  };
+
+  /* ================= events ================= */
+
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    if (el.tagName === 'TR' && e.target.closest('input, select, button, a, label')) return;
+    e.preventDefault();
+    ACT[el.dataset.act](el.dataset, el);
+  });
+
+  document.addEventListener('change', e => {
+    const el = e.target;
+    if (el.id === 'setupFile') {
+      const file = el.files[0];
+      el.value = '';
+      if (file) file.text().then(t => { S.scheme = normalizeScheme(JSON.parse(t)); S.welcome = false; if (S.roster) relinkExport(); Object.keys(S.files).forEach(id => { if (!slotOf(id)) delete S.files[id]; else { autoKey(id); autoValue(id); } }); refresh(); })
+        .catch(err => dialog('That setup file could not be opened', '<p>' + esc(err.message) + '</p>'));
+      return;
+    }
+    if (el.dataset.file) { const file = el.files[0], target = el.dataset.file; el.value = ''; if (file) takeFile(target, file); return; }
+    if (el.dataset.change) { CHANGE[el.dataset.change](el); refreshSoon(); return; }
+    if (el.dataset.set) {
+      let v = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.type === 'radio' && !el.checked) return;
+      if ('num' in el.dataset) { const t = String(v).trim(); v = t === '' ? ('null' in el.dataset ? null : '') : (isNaN(Number(t)) ? t : Number(t)); }
+      else if ('null' in el.dataset && v === '') v = null;
+      setPath(el.dataset.set, v);
+      if (/^scheme\.slots\.\d+\.label$/.test(el.dataset.set) || /\.name$/.test(el.dataset.set)) { /* labels only */ }
+      refreshSoon();
+    }
+  });
+
+  document.addEventListener('input', e => {
+    const el = e.target;
+    if (el.hasAttribute('data-pickq')) {
+      S.ui.pickQ = el.value;
+      const q = el.value.trim().toLowerCase();
+      document.querySelectorAll('.picker .list label').forEach(l => l.classList.toggle('hidden', !!q && l.dataset.name.indexOf(q) < 0));
+    } else if (el.hasAttribute('data-search')) { S.ui.q = el.value; const tb = $('#tbody'); if (tb) tb.innerHTML = tableBody(); }
+  });
+
+  document.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('drop')) { e.preventDefault(); e.target.querySelector('input').click(); }
+  });
+  ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { const z = e.target.closest && e.target.closest('.drop'); e.preventDefault(); if (z) z.classList.add('over'); }));
+  document.addEventListener('dragleave', e => { const z = e.target.closest && e.target.closest('.drop'); if (z) z.classList.remove('over'); });
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    const z = e.target.closest && e.target.closest('.drop');
+    if (z && e.dataTransfer.files[0]) { z.classList.remove('over'); takeFile(z.dataset.drop, e.dataTransfer.files[0]); }
+  });
+
+  const tip = $('#tip');
+  document.addEventListener('mousemove', e => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    if (!el) { tip.style.display = 'none'; return; }
+    tip.textContent = el.dataset.tip;
+    tip.style.display = 'block';
+    const w = tip.offsetWidth, hgt = tip.offsetHeight;
+    tip.style.left = Math.max(4, Math.min(window.innerWidth - w - 4, e.clientX + 12)) + 'px';
+    tip.style.top = (e.clientY + 16 + hgt > window.innerHeight ? e.clientY - hgt - 10 : e.clientY + 16) + 'px';
+  });
+  window.addEventListener('beforeunload', e => { if (S.roster) { e.preventDefault(); e.returnValue = ''; } });
+
+  restore();
+  refresh();
+  window.GradeTransfer = { state: S, loadSample };   // for testing in the console
+})();

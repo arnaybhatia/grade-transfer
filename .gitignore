@@ -1,0 +1,13 @@
+# Never commit grade files. Nothing with student data belongs in this repository.
+*.csv
+*.tsv
+*.xlsx
+*.xlsm
+*.xls
+grade_transfer_setup_*.json
+*_setup.json
+
+# Local clutter
+_tmp/
+__pycache__/
+.claude/

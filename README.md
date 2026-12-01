@@ -1,0 +1,119 @@
+# Grade Transfer
+
+A single web page that turns Gradescope exports (and any attendance or sign-in sheets) into final course grades and a file you can import straight into the Canvas gradebook.
+
+It replaces the usual end-of-term spreadsheet full of `VLOOKUP`s: you drop your files in, describe how the grade is built, check the class on one screen, and download the Canvas file.
+
+![Review step showing class statistics and the grade curve](docs/review.jpg)
+
+## Privacy
+
+Student grades are protected records, so the page is built to keep them on your computer:
+
+- It is one file, `index.html`. It works with no internet connection.
+- It has no server, no account, no analytics and no external scripts.
+- A Content Security Policy in the page blocks every network request, so the page cannot send data anywhere even by mistake.
+- The only thing it remembers between visits is your setup (weights, cutoffs, column names). It never stores a student's name, ID or score.
+
+All data in this repository, including the built-in sample class and the screenshot, is made up.
+
+## Use it
+
+1. Download [`index.html`](index.html) (or clone the repository).
+2. Open it in Chrome, Edge, Firefox or Safari.
+3. Click **Try it with made-up data** to walk through every step with a pretend class of 72 before using real files.
+
+## The seven steps
+
+| Step | What you do |
+|---|---|
+| 1. Class list | Drop in the Canvas gradebook export (Grades, Export, Export Entire Gradebook). It is the roster everything is matched against. |
+| 2. Score files | Add each file with scores: the Gradescope course export, a single-assignment export, attendance sheets, sign-in lists. |
+| 3. Course grade | List the parts of the grade (homework, exams, ...) and their weights. A part is either score columns from a file or a formula of other parts. |
+| 4. Bonus | Say where bonus points come from and what they do: nothing, raise the letter past a cutoff, or add to the percentage. |
+| 5. Letter grades | Set the cutoff for each letter and whether to round first. |
+| 6. Review | Class statistics, the grade curve with cutoffs, the letter distribution before and after bonus, the spread of each part, and a sortable table. Click any student to see exactly how their grade was worked out. |
+| 7. Send to Canvas | Choose which result goes into which Canvas column and download the import file. |
+
+## It asks instead of guessing
+
+The download stays locked until every open question is answered. The page stops and asks when:
+
+- rows in a score file match nobody in Canvas (usually students who dropped): match each one by hand or mark it as not in the class
+- a Canvas student has no row in a score file: count as zero, or leave the student out of the upload
+- a student appears more than once in a file: use the first row, the last, the highest, or the sum
+- a score cell is not a number (for example `EX`): fix the file or count it as zero
+- a file does not say what a column is out of
+- a column your setup uses is missing from this term's file
+- weights do not add up to 100%
+- the bonus would lift the lowest letter (for example F to D-): yes or no
+- a formula mentions a part that does not exist, or parts refer to each other in a circle
+- letter cutoffs are out of order, duplicated, or leave some grades without a letter
+- a Canvas column is about to receive letters, or is scaled to a different number of points than Canvas lists
+
+A student whose grade cannot be fully computed is never written to the Canvas file.
+
+## Files it reads
+
+- CSV, TSV and semicolon-separated text, including quoted cells, embedded line breaks and a byte-order mark
+- Excel `.xlsx` workbooks (you pick the sheet)
+- Cells pasted straight from Excel or Google Sheets
+- A title row above the column names is detected, and you can set the header row yourself
+
+Students are matched on whichever pair of columns lines up best (for example Gradescope `SID` with Canvas `SIS Login ID`), ignoring case and surrounding spaces. Names match regardless of order, punctuation or accents (`Alder, Avery` matches `Avery Alder`). IDs are always treated as text, so leading zeros survive.
+
+## Grading rules it supports
+
+- **Parts from columns:** add up any set of score columns, out of the max points in the file or a number you type, with an optional "drop the lowest N".
+- **Parts from formulas:** `max`, `min`, `avg`, `sum`, `+ - * /` and parentheses over other parts, for rules like `max(MT1, avg(MT2, FINAL))`.
+- **Weights:** any percentages. A weight of 0 keeps a part for information only.
+- **Bonus sources:** score columns, a points-per-student sheet, or a count of how many times a student appears in a sign-in list (optionally once per event).
+- **Bonus rule:** raise the letter by N steps past a cutoff (`more than` or `at least`), or add points to the percentage with an optional cap.
+- **Letters:** any scale, exact or rounded percentages. A grade exactly on a cutoff gets that letter, and floating-point noise cannot push a grade below a cutoff it actually reached.
+
+## Saving your setup
+
+**Save setup** downloads a small JSON file with your weights, cutoffs, formulas and column choices. Open it next term with **Load setup**: the page re-links everything it can and asks about anything that changed (a renamed assignment, a new Canvas column ID). The file contains no student data.
+
+## The Canvas file
+
+The download keeps the `Student`, `ID`, `SIS User ID`, `SIS Login ID` and `Section` cells exactly as Canvas exported them, keeps the `Points Possible` row, and includes only the columns you mapped. Columns left alone and Canvas's read-only totals are not in the file, so Canvas does not touch them.
+
+When importing (Grades, Import), Canvas shows every change before saving and marks grades that would go down in red. Read that screen. Letters import only into a column whose "Display Grade as" is Letter Grade and only if they are in that column's grading scheme. A column name Canvas does not recognise is offered as a new assignment.
+
+A second download, the full results, lists every computed number per student for your own records.
+
+## Anonymizing a file
+
+`tools/anonymize_grades.py` makes a fake copy of a Gradescope or Canvas CSV with the same columns, for sharing a file's layout without sharing students:
+
+```
+python tools/anonymize_grades.py "path/to/export.csv"
+```
+
+It replaces names, IDs, emails and sections, randomizes scores, blanks free text, and shuffles the rows. Look the output over before sharing it.
+
+## Development
+
+The page is built from four source files in `src/` into the single `index.html`:
+
+```
+python build.py          # rebuild index.html
+node test/test_engine.js # run the engine tests
+```
+
+- `src/engine.js`: all parsing, matching and grading logic. Pure functions with no browser dependencies.
+- `src/app.js`: the interface.
+- `src/style.css`, `src/shell.html`: styles and the page skeleton.
+
+The tests check the engine against an independent spreadsheet-style calculation for every student in the sample class, plus the edge cases listed above.
+
+## Limits
+
+- It reads `.xlsx`, not the old `.xls` format.
+- Dates in Excel cells come through as Excel's serial numbers.
+- It is not affiliated with Canvas, Instructure, Gradescope or Turnitin. Always check Canvas's own confirmation screen before saving an import.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

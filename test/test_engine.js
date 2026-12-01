@@ -1,0 +1,349 @@
+/* Run with: node test/test_engine.js   (all data here is made up) */
+const assert = require('assert');
+const path = require('path');
+const GB = require(path.join(__dirname, '..', 'src', 'engine.js'));
+
+let passed = 0;
+function test(name, fn) {
+  try { fn(); passed++; }
+  catch (e) { console.error('FAIL: ' + name + '\n  ' + e.message); process.exitCode = 1; }
+}
+const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, (msg || '') + ' expected ' + b + ' got ' + a);
+
+/* ---------- helpers that build a state the way the page does ---------- */
+function load(st, slotId, rows, headerRow) {
+  const table = GB.makeTable(rows, headerRow == null ? null : headerRow);
+  st.files[slotId] = { name: slotId, table, an: GB.analyzeSource(table), manual: {} };
+  const best = GB.suggestKey(st.roster, table)[0];
+  const slot = st.scheme.slots.find(s => s.id === slotId);
+  if (best) { slot.keyHeaders = best.keyCols.map(c => table.headers[c]); slot.keyField = best.field; }
+  return best;
+}
+function baseState(scheme, canvasRows) {
+  const rosterTable = GB.makeTable(canvasRows, 1);
+  return { rosterTable, roster: GB.analyzeCanvas(rosterTable), files: {}, excluded: {}, scheme };
+}
+function sampleState() {
+  const d = GB.sampleData();
+  const st = baseState(GB.templateScheme(), d.canvas);
+  const k1 = load(st, 'gs', d.gradescope), k2 = load(st, 'final', d.final), k3 = load(st, 'sec', d.sections), k4 = load(st, 'jam', d.jam);
+  st.scheme.bonus.items[1].valueHeader = 'Section points';
+  st.scheme.export = [
+    { name: 'Homework (30%) (1001)', c: 6, kind: 'component', comp: 'HW', outOf: 30, canvasPoints: 30 },
+    { name: 'Best of midterms (15%) (1003)', c: 8, kind: 'component', comp: 'BEST', outOf: 15, canvasPoints: 15 },
+    { name: 'Course grade (percentage) (1006)', c: 11, kind: 'percent', outOf: 100, canvasPoints: 100 },
+    { name: 'Course letter (with bonus) (1008)', c: 13, kind: 'finalLetter' }
+  ];
+  return { st, d, keys: [k1, k2, k3, k4] };
+}
+
+/* ---------- CSV ---------- */
+test('csv: quotes, commas, newlines, escaped quotes, BOM, CRLF', () => {
+  const p = GB.parseDelimited('﻿a,b,c\r\n"x, y","line1\nline2","say ""hi"""\r\n1,,3\r\n');
+  assert.deepStrictEqual(p.rows, [['a', 'b', 'c'], ['x, y', 'line1\nline2', 'say "hi"'], ['1', '', '3']]);
+  assert.strictEqual(p.unterminatedQuote, false);
+});
+test('csv: tab and semicolon detection, quoted empty field, missing final newline', () => {
+  assert.deepStrictEqual(GB.parseDelimited('Name\tPts\nDoe, Jo\t3').rows, [['Name', 'Pts'], ['Doe, Jo', '3']]);
+  assert.deepStrictEqual(GB.parseDelimited('a;b\n1,5;2').rows, [['a', 'b'], ['1,5', '2']]);
+  assert.deepStrictEqual(GB.parseDelimited('a,b\n"",x').rows, [['a', 'b'], ['', 'x']]);
+  assert.strictEqual(GB.parseDelimited('a,b\n"open,x').unterminatedQuote, true);
+});
+test('csv: round trip keeps tricky cells', () => {
+  const rows = [['Student', 'ID'], ['Doe, "JJ" Jo', '007'], ['    Points Possible', ''], ['multi\nline', 'x']];
+  assert.deepStrictEqual(GB.parseDelimited(GB.toCSV(rows)).rows, rows);
+});
+
+/* ---------- numbers, names, formatting ---------- */
+test('num: strict parsing', () => {
+  assert.strictEqual(GB.num(''), null); assert.strictEqual(GB.num('  '), null);
+  assert.strictEqual(GB.num(' 12.50 '), 12.5); assert.strictEqual(GB.num('-3'), -3); assert.strictEqual(GB.num('.5'), 0.5);
+  ['abc', '12a', '1,234', 'EX', '90%', '--1'].forEach(s => assert.ok(Number.isNaN(GB.num(s)), s));
+});
+test('names: order, case, punctuation and accents do not matter', () => {
+  assert.strictEqual(GB.normName('Alder, Avery'), GB.normName('avery  ALDER'));
+  assert.strictEqual(GB.normName("O'Neil-Peña, José"), GB.normName('Jose O Neil Pena'));
+  assert.notStrictEqual(GB.normName('王小明'), '');
+});
+test('fmt: half rounds up, no float noise, no trailing zeros', () => {
+  assert.strictEqual(GB.fmt(1.005, 2), '1.01'); assert.strictEqual(GB.fmt(28.5, 2), '28.5');
+  assert.strictEqual(GB.fmt(0.1 + 0.2, 2), '0.3'); assert.strictEqual(GB.fmt(89.995, 2), '90');
+  assert.strictEqual(GB.fmt(-0.004, 2), '0'); assert.strictEqual(GB.fmt(100, 2), '100');
+  assert.strictEqual(GB.fmt(1e-7, 2), '0'); assert.strictEqual(GB.fmt(null, 2), '');
+});
+test('keys: case, trailing .0, email local part', () => {
+  assert.deepStrictEqual(GB.keyVariants(' JDoe01 '), ['jdoe01']);
+  assert.deepStrictEqual(GB.keyVariants('1234567.0'), ['1234567']);
+  assert.deepStrictEqual(GB.keyVariants('JDoe@Example.edu'), ['jdoe@example.edu', 'jdoe']);
+  assert.deepStrictEqual(GB.keyVariants('0012'), ['0012'], 'leading zeros are kept');
+});
+
+/* ---------- formulas ---------- */
+test('formula: precedence, functions, percent, unknowns', () => {
+  const ev = (s, env) => GB.evalFormula(GB.parseFormula(s), env || {});
+  close(ev('1 + 2 * 3'), 7); close(ev('(1 + 2) * 3'), 9); close(ev('-2 * -3'), 6);
+  close(ev('max(A, avg(B, C))', { A: 0.5, B: 0.4, C: 0.8 }), 0.6);
+  close(ev('min(A, 50%)', { A: 0.7 }), 0.5); close(ev('sum(A, B) / 2', { A: 1, B: 0 }), 0.5);
+  assert.strictEqual(ev('max(A, B)', { A: 1, B: null }), null, 'unknown stays unknown');
+  assert.deepStrictEqual(GB.formulaVars(GB.parseFormula('max(MT1, avg(MT2, FINAL)) + MT1')), ['MT1', 'MT2', 'FINAL']);
+  ['', '1 +', 'max()', 'foo(1)', '(1', '1 2', 'a $ b', 'max(1,'].forEach(s => assert.throws(() => GB.parseFormula(s), null, s));
+  assert.throws(() => ev('1 / A', { A: 0 }));
+});
+
+/* ---------- tables ---------- */
+test('table: header guess skips a title row; duplicate and empty headers get names', () => {
+  const t = GB.makeTable([['Sign-ins', '', ''], ['Time', 'NetID', 'NetID'], ['1', 'a', ''], ['', '', ''], ['2', 'b', '']]);
+  assert.strictEqual(t.headerRow, 2);
+  assert.deepStrictEqual(t.headers, ['Time', 'NetID', 'NetID (2)']);
+  assert.deepStrictEqual(t.rowNos, [3, 5]);
+  assert.deepStrictEqual(GB.makeTable([['x1'], ['x2']], 0).headers, ['Column A']);
+  assert.strictEqual(GB.makeTable([['', ''], ['']]), null);
+});
+test('canvas: meta rows, test student, ids kept as text, read-only columns', () => {
+  const d = GB.sampleData();
+  const t = GB.makeTable(d.canvas, 1), an = GB.analyzeCanvas(t);
+  assert.ok(an.looksCanvas); assert.deepStrictEqual(an.metaRows, [0, 1]); assert.strictEqual(an.pointsRow, 1);
+  assert.strictEqual(an.students.length, 73);
+  assert.strictEqual(an.students.filter(s => s.isTest).length, 1);
+  const hw = an.assignments.find(a => a.name === 'Homework (30%)');
+  assert.strictEqual(hw.canvasId, '1001'); assert.strictEqual(hw.points, 30); assert.strictEqual(hw.readOnly, false);
+  assert.ok(an.assignments.find(a => a.header === 'Final Score').readOnly);
+  const t2 = GB.makeTable([['Student', 'ID', 'SIS User ID'], ['Doe, Jo', '0042', '007']], 1);
+  const a2 = GB.analyzeCanvas(t2);
+  assert.strictEqual(a2.pointsRow, -1); assert.strictEqual(a2.students[0].ids.id, '0042'); assert.strictEqual(a2.students[0].ids.sisUserId, '007');
+});
+test('source: score columns, max points from pair, from header, identity excluded', () => {
+  const d = GB.sampleData();
+  const an = GB.analyzeSource(GB.makeTable(d.gradescope, 1));
+  assert.strictEqual(an.byHeader['hw01'].max, 100); assert.ok(an.byHeader['hw01'].score);
+  assert.ok(!an.byHeader['hw01 - Max Points'].score); assert.ok(!an.byHeader['SID'].score);
+  assert.strictEqual(an.byHeader['Handout04'].max, 4);
+  const fa = GB.analyzeSource(GB.makeTable(d.final, 1));
+  assert.strictEqual(fa.byHeader['Total Score'].max, 60); assert.strictEqual(fa.byHeader['1: Q1 (10.0 pts)'].max, 10);
+  assert.ok(!fa.byHeader['Submission ID'].score); assert.ok(!fa.byHeader['View Count'].score);
+});
+
+/* ---------- the whole flow on the made-up class ---------- */
+test('matching: best key is found for each kind of sheet', () => {
+  const { st, keys } = sampleState();
+  assert.strictEqual(st.scheme.slots[0].keyField, 'sisLoginId'); assert.deepStrictEqual(st.scheme.slots[0].keyHeaders, ['SID']);
+  assert.strictEqual(st.scheme.slots[2].keyField, 'name'); assert.deepStrictEqual(st.scheme.slots[2].keyHeaders, ['Name']);
+  assert.strictEqual(st.scheme.slots[3].keyField, 'sisLoginId'); assert.deepStrictEqual(st.scheme.slots[3].keyHeaders, ['NetID']);
+  assert.strictEqual(st.files.jam.table.headerRow, 2);
+  assert.strictEqual(keys[0].students, 71);
+});
+
+test('questions: every unknown blocks until answered', () => {
+  const { st } = sampleState();
+  let res = GB.compute(st);
+  const keysOf = lvl => res.issues.filter(i => i.level === lvl).map(i => i.key).sort();
+  assert.deepStrictEqual(keysOf('block'), ['bump-lowest', 'missing:final', 'missing:gs', 'unmatched:gs', 'unmatched:jam'].sort());
+  assert.ok(!res.ready);
+  // answer them
+  res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
+  res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
+  st.scheme.slots[0].missingPolicy = 'zero'; st.scheme.slots[1].missingPolicy = 'zero';
+  res = GB.compute(st);
+  assert.deepStrictEqual(keysOf('block'), ['bump-lowest'], 'now it asks about lifting the lowest letter');
+  assert.deepStrictEqual(keysOf('warn'), ['eletter:course letter (with bonus) (1008)', 'test-student']);
+  st.scheme.bonus.rule.bumpLowest = true; st.excluded[72] = true; st.scheme.acks['eletter:course letter (with bonus) (1008)'] = true;
+  res = GB.compute(st);
+  assert.strictEqual(res.blocking, 0); assert.strictEqual(res.toConfirm, 0); assert.ok(res.ready);
+});
+
+function readySample() {
+  const { st, d } = sampleState();
+  let res = GB.compute(st);
+  res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
+  res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
+  st.scheme.slots[0].missingPolicy = 'zero'; st.scheme.slots[1].missingPolicy = 'zero';
+  st.scheme.bonus.rule.bumpLowest = true; st.excluded[72] = true; st.scheme.acks['eletter:course letter (with bonus) (1008)'] = true;
+  return { st, d, res: GB.compute(st) };
+}
+
+test('math: every student matches an independent spreadsheet-style calculation', () => {
+  const { st, d, res } = readySample();
+  const head = d.gradescope[0];
+  const gsBy = {}; d.gradescope.slice(1).forEach(r => { gsBy[r[2].toLowerCase()] = r; });
+  const finBy = {}; d.final.slice(1).forEach(r => { finBy[r[2].toLowerCase()] = r; });
+  const secBy = {}; d.sections.slice(1).forEach(r => { secBy[r[0].toLowerCase().split(' ').sort().join(' ')] = Number(r[1]); });
+  const v = (row, name) => (row ? Number(row[head.indexOf(name)] || 0) : 0);
+  const two = n => (n < 10 ? '0' : '') + n;
+  const scale = GB.defaultScale();
+  let checked = 0, bumped = 0, lifted = 0;
+  d.canvas.slice(3, 3 + 72).forEach((c, i) => {
+    const net = c[3].toLowerCase(), g = gsBy[net], f = finBy[net];
+    let hw = 0; for (let n = 1; n <= 8; n++) hw += v(g, 'hw' + two(n));
+    const L = hw / 800, M = v(g, 'Midterm I') / 30, N = v(g, 'Midterm II') / 35, O = f ? Number(f[5] || 0) / 60 : 0;
+    const P = Math.max(M, (N + O) / 2);
+    const pct = (L * 0.3 + P * 0.15 + N * 0.25 + O * 0.3) * 100;
+    let bonus = 0; for (let n = 1; n <= 15; n++) bonus += v(g, 'Handout' + two(n));
+    bonus += v(g, 'Participation');
+    const nm = c[0].toLowerCase().replace(',', '').split(' ').sort().join(' ');
+    bonus += secBy[nm] || 0;
+    bonus += 5 * d.jam.slice(2).filter(r => r[1].toLowerCase() === net).length;
+    let li = scale.findIndex(row => pct >= row.min);
+    const fi = bonus > 30 ? Math.max(0, li - 1) : li;
+    const r = res.students[i];
+    close(r.comps.HW.value, L, c[0] + ' HW'); close(r.comps.BEST.value, P, c[0] + ' BEST');
+    close(r.percent, pct, c[0] + ' percent'); close(r.bonus.total, bonus, c[0] + ' bonus');
+    assert.strictEqual(r.letter, scale[li].letter, c[0] + ' letter');
+    assert.strictEqual(r.finalLetter, scale[fi].letter, c[0] + ' final letter');
+    checked++; if (fi < li) bumped++; if (li === scale.length - 1 && fi < li) lifted++;
+  });
+  assert.strictEqual(checked, 72);
+  assert.ok(bumped > 3, 'some students are bumped: ' + bumped);
+  assert.ok(lifted >= 1, 'the sample includes a lowest letter lifted by bonus');
+  assert.strictEqual(res.stats.bumped, bumped);
+  assert.strictEqual(res.stats.graded, 72);
+});
+
+test('special cases in the sample: absent student is zero, upper-case ID matches, missing final is zero', () => {
+  const { res } = readySample();
+  assert.strictEqual(res.students[9].percent, 0);
+  assert.ok(/counted as zero/.test(res.students[9].comps.HW.note));
+  assert.ok(res.students[5].percent > 0, 'SID typed in capitals still matches');
+  assert.strictEqual(res.students[17].comps.FINAL.value, 0);
+  assert.ok(res.students[72].excluded && res.students[72].percent === null);
+});
+
+test('bonus rule: not lifting the lowest letter, >= versus >, points mode, off', () => {
+  const { st } = readySample();
+  const failing = () => GB.compute(st).students.filter(r => !r.excluded && r.letter === 'F' && r.qualifies);
+  assert.ok(failing().length >= 1);
+  st.scheme.bonus.rule.bumpLowest = false;
+  assert.ok(failing().every(r => r.finalLetter === 'F' && !r.bumped));
+  st.scheme.bonus.rule.bumpLowest = true;
+  assert.ok(failing().every(r => r.finalLetter === 'D-' && r.bumped));
+
+  const base = GB.compute(st).students[3];
+  st.scheme.bonus.rule.threshold = base.bonus.total; st.scheme.bonus.rule.op = '>';
+  assert.strictEqual(GB.compute(st).students[3].qualifies, false, 'exactly at the cutoff does not pass ">"');
+  st.scheme.bonus.rule.op = '>=';
+  assert.strictEqual(GB.compute(st).students[3].qualifies, true, 'exactly at the cutoff passes ">="');
+
+  st.scheme.bonus.rule = { mode: 'points', pointsPer: 0.1, cap: 2, steps: 1, op: '>', threshold: null, bumpLowest: null };
+  const r = GB.compute(st).students[3];
+  close(r.finalPercent, r.percent + Math.min(2, r.bonus.total * 0.1));
+  st.scheme.bonus.rule.mode = 'none';
+  const all = GB.compute(st).students.filter(x => !x.excluded);
+  assert.ok(all.every(x => x.finalLetter === x.letter && !x.bumped));
+});
+
+test('letters: cutoffs are inclusive, float noise cannot drop a grade, rounding is optional', () => {
+  const sc = GB.blankScheme();
+  sc.components = [
+    { id: 'A', name: 'A', type: 'columns', slot: 's1', cols: [{ h: 'a', max: 10 }], weight: 30, drop: 0, denom: null },
+    { id: 'B', name: 'B', type: 'columns', slot: 's1', cols: [{ h: 'b', max: 10 }], weight: 15, drop: 0, denom: null },
+    { id: 'C', name: 'C', type: 'columns', slot: 's1', cols: [{ h: 'c', max: 10 }], weight: 25, drop: 0, denom: null },
+    { id: 'D', name: 'D', type: 'columns', slot: 's1', cols: [{ h: 'd', max: 10 }], weight: 30, drop: 0, denom: null }];
+  sc.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  const canvas = [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2'], ['Three, S', '3'], ['Four, S', '4']];
+  const st = baseState(sc, canvas);
+  load(st, 's1', [['ID', 'a', 'b', 'c', 'd'], ['1', '9', '9', '9', '9'], ['2', '9.3', '9.3', '9.3', '9.3'], ['3', '8.995', '8.995', '8.995', '8.995'], ['4', '5.999', '5.999', '5.999', '5.999']]);
+  let res = GB.compute(st);
+  assert.strictEqual(res.blocking, 0, JSON.stringify(res.issues.filter(i => i.level === 'block')));
+  assert.strictEqual(res.students[0].letter, 'A-', '90 exactly is an A- even if the sum is 89.99999999999999');
+  assert.strictEqual(res.students[1].letter, 'A', '93 exactly is an A');
+  assert.strictEqual(res.students[2].letter, 'B+', '89.95 is a B+ without rounding');
+  assert.strictEqual(res.students[3].letter, 'F');
+  close(res.students[2].near.gap, 0.05); assert.strictEqual(res.students[2].near.letter, 'A-');
+  st.scheme.rounding = { mode: 'round', decimals: 1 };
+  res = GB.compute(st);
+  assert.strictEqual(res.students[2].letter, 'A-', '89.95 rounds to 90.0 with one decimal');
+  assert.strictEqual(res.students[3].letter, 'D-', '59.99 rounds to 60.0 with one decimal');
+});
+
+test('guards: bad cells, duplicate rows, lost columns, weights, cycles, scale order', () => {
+  const sc = GB.blankScheme();
+  sc.components = [{ id: 'HW', name: 'Homework', type: 'columns', slot: 's1', cols: [{ h: 'hw', max: null }], weight: 100, drop: 0, denom: null }];
+  sc.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  const canvas = [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2']];
+  const st = baseState(sc, canvas);
+  load(st, 's1', [['ID', 'hw', 'hw - Max Points'], ['1', 'EX', '10'], ['2', '7', '10'], ['2', '9', '10']]);
+  const blocks = () => GB.compute(st).issues.filter(i => i.level === 'block').map(i => i.key).sort();
+  assert.deepStrictEqual(blocks(), ['bad:s1:hw', 'dup:s1']);
+  assert.strictEqual(GB.compute(st).students[0].percent, null, 'an unreadable cell never becomes a grade silently');
+  st.scheme.acks['bad:s1:hw'] = true;
+  st.scheme.slots[0].dupPolicy = 'last';
+  let res = GB.compute(st);
+  assert.deepStrictEqual(blocks(), []);
+  close(res.students[0].percent, 0); close(res.students[1].percent, 90);
+  st.scheme.slots[0].dupPolicy = 'first'; close(GB.compute(st).students[1].percent, 70);
+  st.scheme.slots[0].dupPolicy = 'max'; close(GB.compute(st).students[1].percent, 90);
+  st.scheme.slots[0].dupPolicy = 'sum'; close(GB.compute(st).students[1].percent, 160);
+
+  st.scheme.components[0].cols = [{ h: 'gone', max: null }];
+  assert.deepStrictEqual(blocks(), ['lostcol:0']);
+  st.scheme.components[0].cols = [{ h: 'hw', max: null }];
+  st.scheme.components[0].weight = 90;
+  assert.ok(GB.compute(st).issues.some(i => i.level === 'warn' && i.key.indexOf('wsum:') === 0));
+  st.scheme.components[0].weight = 100;
+  st.scheme.components.push({ id: 'X', name: 'X', type: 'formula', formula: 'Y + 1', weight: 0 }, { id: 'Y', name: 'Y', type: 'formula', formula: 'X', weight: 0 });
+  assert.deepStrictEqual(blocks(), ['cycle']);
+  st.scheme.components[2].formula = 'NOPE';
+  assert.deepStrictEqual(blocks(), ['unknownvar:2']);
+  st.scheme.components.length = 1;
+  st.scheme.scale[3].min = 95;
+  assert.ok(blocks().indexOf('scale-order:3') >= 0);
+  st.scheme.scale = GB.defaultScale(); st.scheme.scale[11].min = 50;
+  assert.deepStrictEqual(blocks(), ['scale-bottom']);
+});
+
+test('drop lowest and custom "out of"', () => {
+  const sc = GB.blankScheme();
+  sc.components = [{ id: 'Q', name: 'Quizzes', type: 'columns', slot: 's1', cols: [{ h: 'q1', max: 10 }, { h: 'q2', max: 20 }, { h: 'q3', max: 10 }], weight: 100, drop: 1, denom: null }];
+  sc.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  const st = baseState(sc, [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1']]);
+  load(st, 's1', [['ID', 'q1', 'q2', 'q3'], ['1', '9', '4', '']]);
+  let r = GB.compute(st).students[0];
+  assert.deepStrictEqual(r.comps.Q.dropped, ['q3']); close(r.percent, 13 / 30 * 100);
+  sc.components[0].drop = 0; sc.components[0].denom = 26;
+  close(GB.compute(st).students[0].percent, 13 / 26 * 100);
+});
+
+test('count bonus: once per event when asked', () => {
+  const sc = GB.blankScheme();
+  sc.slots.push({ id: 'j', label: 'Sign-ins', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null });
+  sc.components = [{ id: 'HW', name: 'HW', type: 'columns', slot: 's1', cols: [{ h: 'hw', max: 10 }], weight: 100, drop: 0, denom: null }];
+  sc.bonus.items = [{ id: 'b', name: 'Sessions', type: 'count', slot: 'j', cols: [], valueHeader: null, distinctHeader: null, scale: 4 }];
+  sc.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  const st = baseState(sc, [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2']]);
+  load(st, 's1', [['ID', 'hw'], ['1', '5'], ['2', '5']]);
+  load(st, 'j', [['ID', 'Event'], ['1', 'A'], ['1', 'A'], ['1', 'B']]);
+  let res = GB.compute(st);
+  assert.strictEqual(res.blocking, 0, JSON.stringify(res.issues.filter(i => i.level === 'block')));
+  close(res.students[0].bonus.total, 12); close(res.students[1].bonus.total, 0);
+  sc.bonus.items[0].distinctHeader = 'Event';
+  close(GB.compute(st).students[0].bonus.total, 8);
+});
+
+test('export: Canvas file keeps identity cells byte for byte and skips left-out students', () => {
+  const { st, res, d } = readySample();
+  const ex = GB.buildCanvasCSV(st, res);
+  const rows = GB.parseDelimited(ex.csv).rows;
+  assert.deepStrictEqual(rows[0], ['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section', 'Homework (30%) (1001)', 'Best of midterms (15%) (1003)', 'Course grade (percentage) (1006)', 'Course letter (with bonus) (1008)']);
+  assert.deepStrictEqual(rows[1].slice(5), ['Manual Posting', 'Manual Posting', 'Manual Posting', 'Manual Posting']);
+  assert.deepStrictEqual(rows[2], ['    Points Possible', '', '', '', '', '30', '15', '100', '0']);
+  assert.strictEqual(rows.length, 3 + 72); assert.strictEqual(ex.count, 72); assert.deepStrictEqual(ex.skipped, []);
+  rows.slice(3).forEach((r, i) => {
+    assert.deepStrictEqual(r.slice(0, 5), [d.canvas[3 + i][0], d.canvas[3 + i][1], d.canvas[3 + i][2], d.canvas[3 + i][3], d.canvas[3 + i][5]]);
+    assert.ok(/^\d+(\.\d{1,2})?$/.test(r[5]) && /^\d+(\.\d{1,2})?$/.test(r[7]), 'plain numbers: ' + r[5] + ' ' + r[7]);
+    assert.strictEqual(r[8], res.students[i].finalLetter);
+    close(Number(r[5]), Number(GB.fmt(res.students[i].comps.HW.value * 30, 2)));
+  });
+  assert.ok(!rows.some(r => r[0] === 'Student, Test'));
+  const rec = GB.parseDelimited(GB.buildResultsCSV(st, res)).rows;
+  assert.strictEqual(rec.length, 1 + 73);
+});
+
+test('export: a student with an unknown value is never written', () => {
+  const { st } = readySample();
+  st.scheme.slots[0].missingPolicy = null;
+  const res = GB.compute(st);
+  assert.ok(!res.ready);
+  const ex = GB.buildCanvasCSV(st, res);
+  assert.deepStrictEqual(ex.skipped, [9]); assert.strictEqual(ex.count, 71);
+});
+
+console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');

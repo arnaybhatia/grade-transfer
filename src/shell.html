@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No network access at all: the page cannot send data anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Grade Transfer</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">Grade Transfer</div>
+  <div class="privacy"><span aria-hidden="true">&#128274;</span><span><b>Works offline.</b> Files you open stay on this computer. This page cannot send anything anywhere.</span></div>
+  <div class="top-actions">
+    <button class="btn" data-act="saveSetup" title="Download your weights, cutoffs and column choices as a file. It holds no student data.">Save setup</button>
+    <label class="btn" title="Open a setup file you saved earlier">Load setup<input type="file" accept=".json,application/json" id="setupFile" hidden></label>
+    <button class="btn" data-act="startOver">Start over</button>
+  </div>
+</header>
+<div class="layout">
+  <nav class="steps" id="nav" aria-label="Steps"></nav>
+  <main id="main"></main>
+</div>
+<dialog id="dlg"></dialog>
+<div id="tip" role="tooltip"></div>
+<script>
+/*__ENGINE__*/
+</script>
+<script>
+/*__APP__*/
+</script>
+</body>
+</html>
