@@ -32,29 +32,13 @@
 
   /* ================= setup (no student data) ================= */
 
-  function normalizeScheme(o) {
-    if (!o || typeof o !== 'object' || !Array.isArray(o.slots) || !Array.isArray(o.components)) throw new Error('This is not a Grade Transfer setup file.');
-    const okId = v => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(v) && !/^(__proto__|constructor|prototype)$/.test(v);
-    const items = o.bonus && Array.isArray(o.bonus.items) ? o.bonus.items : [];
-    if (o.slots.length > 60 || o.components.length > 200 || items.length > 200 || (Array.isArray(o.scale) && o.scale.length > 60) || (Array.isArray(o.export) && o.export.length > 400)) throw new Error('This setup file is larger than this page accepts.');
-    if (!o.slots.every(x => x && typeof x === 'object' && okId(x.id)) || !items.every(x => x && typeof x === 'object' && okId(x.id)) ||
-        !o.components.every(x => x && typeof x === 'object' && Array.isArray(x.cols || []) && (x.cols || []).every(c => c && typeof c === 'object' && typeof c.h === 'string')) ||
-        !items.every(x => Array.isArray(x.cols || []) && (x.cols || []).every(h => typeof h === 'string')) ||
-        (Array.isArray(o.scale) && !o.scale.every(x => x && typeof x === 'object')) || (Array.isArray(o.export) && !o.export.every(x => x && typeof x === 'object')))
-      throw new Error('This setup file is damaged or was not made by this page.');
-    if (new Set(o.slots.map(x => x.id)).size !== o.slots.length) throw new Error('This setup file lists the same file slot twice.');
-    o.components.forEach(x => { if (!x.cols) x.cols = []; }); items.forEach(x => { if (!x.cols) x.cols = []; });
-    const b = GB.blankScheme();
-    const sc = Object.assign({}, b, o);
-    sc.bonus = { items: (o.bonus && Array.isArray(o.bonus.items)) ? o.bonus.items : [], rule: Object.assign(b.bonus.rule, (o.bonus && o.bonus.rule) || {}) };
-    sc.scale = Array.isArray(o.scale) && o.scale.length ? o.scale : b.scale;
-    sc.rounding = Object.assign(b.rounding, o.rounding || {});
-    sc.export = Array.isArray(o.export) ? o.export : [];
-    sc.acks = {};                                   // confirmations belong to one set of files
-    sc.slots.forEach(s => { s.missingPolicy = null; s.absentPolicy = null; if (s.headerRow === undefined) s.headerRow = null; });
-    sc.export.forEach(e => { if (!e.isNew) e.c = null; });
-    return sc;
+  /** Read a setup saved by this or any earlier version (see GB.readSetup). Notes for the user are collected in `notes`. */
+  function normalizeScheme(o, notes) {
+    const got = GB.readSetup(o);
+    if (notes) got.notes.forEach(n => notes.push(n));
+    return got.scheme;
   }
+  function showNotes(title, notes) { if (notes && notes.length) dialog(title, '<ul>' + notes.map(n => '<li>' + esc(n) + '</li>').join('') + '</ul>'); }
   function persist() { try { localStorage.setItem(STORE, JSON.stringify(S.scheme)); } catch (e) { /* storage may be unavailable */ } }
   function restore() {
     try { const raw = localStorage.getItem(STORE); if (raw) { S.scheme = normalizeScheme(JSON.parse(raw)); S.welcome = false; return; } } catch (e) { /* ignore */ }
@@ -113,7 +97,7 @@
     if (!S.save.on || !hasWork()) return;
     const gen = S.save.gen;
     try {
-      const snap = JSON.parse(JSON.stringify(snapshot()));
+      const snap = JSON.parse(JSON.stringify(GB.packWork(snapshot())));
       await storeWrite(snap);
       if (gen !== S.save.gen) { await storeErase(); return; }
       S.save.at = snap.at; S.save.error = false;
@@ -127,30 +111,17 @@
     $('#saveText').textContent = !S.save.asked ? 'Autosave: not chosen' : !S.save.on ? 'Autosave is off' : S.save.error ? 'Could not save' : (S.save.at && hasWork()) ? 'Saved at ' + clock(S.save.at) : 'Autosave is on';
     el.dataset.state = !S.save.on ? 'off' : S.save.error ? 'error' : 'on';
   }
-  /** A saved session is data like any other file: check its shape before touching the page. Throws when it is not valid. */
-  function assertSession(s) {
-    const bad = () => { throw new Error('This file is damaged or was not made by this page.'); };
-    if (!s || typeof s !== 'object' || s.v !== 1 || !s.scheme) bad();
-    normalizeScheme(JSON.parse(JSON.stringify(s.scheme)));
-    const rowsOk = r => Array.isArray(r) && r.length <= 200000 && r.every(x => Array.isArray(x) && x.length <= 5000);
-    if (s.rosterRows != null && !rowsOk(s.rosterRows)) bad();
-    const files = s.files == null ? {} : s.files;
-    if (typeof files !== 'object' || Array.isArray(files)) bad();
-    Object.keys(files).forEach(id => {
-      const f = files[id];
-      if (!/^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(id) || /^(__proto__|constructor|prototype)$/.test(id) || !f || typeof f !== 'object' || !rowsOk(f.rows) || (f.manual != null && (typeof f.manual !== 'object' || Array.isArray(f.manual)))) bad();
-    });
-    if (s.excluded != null && (typeof s.excluded !== 'object' || Array.isArray(s.excluded))) bad();
-  }
-  function applySession(s) {
-    assertSession(s);
-    S.scheme = s.scheme; S.files = {};
+  /** Open a work file or autosaved session from this or any earlier version (see GB.readWork). Throws when it is not usable. */
+  function applySession(raw, notes) {
+    const got = GB.readWork(raw), x = got.session;
+    if (notes) got.notes.forEach(n => notes.push(n));
+    S.scheme = x.scheme; S.files = {};
     S.rosterName = ''; S.rosterTable = null; S.roster = null; S.rosterRows = null; S.excluded = {};
-    if (s.rosterRows) loadRoster(String(s.rosterName || 'Canvas export'), s.rosterRows);
-    Object.keys(s.files || {}).forEach(id => { const f = s.files[id]; if (slotOf(id) && f && f.rows && loadSlot(id, String(f.name || 'file'), f.rows)) S.files[id].manual = f.manual || {}; });
-    if (S.roster) S.excluded = s.excluded || {};
-    S.step = STEPS.some(x => x[0] === s.step) ? s.step : 'roster';
-    S.welcome = false; S.save.at = s.at; S.restoredAt = s.at;
+    if (x.rosterRows) loadRoster(x.rosterName, x.rosterRows);
+    Object.keys(x.files).forEach(id => { const f = x.files[id]; if (slotOf(id) && loadSlot(id, f.name, f.rows)) S.files[id].manual = f.manual; });
+    if (S.roster) S.excluded = x.excluded;
+    S.step = STEPS.some(q => q[0] === x.step) ? x.step : 'roster';
+    S.welcome = false; S.save.at = x.at || null; S.restoredAt = x.at || Date.now();
     return hasWork();
   }
 
@@ -312,15 +283,7 @@
     });
   }
 
-  function relinkExport() {
-    const base = h => { const m = /^(.*\S)\s*\((\d+)\)$/.exec(h); return (m ? m[1] : h).trim().toLowerCase(); };
-    S.scheme.export.forEach(e => {
-      if (e.isNew) return;
-      const as = S.roster.assignments.filter(a => !a.readOnly);
-      const a = as.find(x => x.header === e.name) || as.find(x => base(x.header) === base(e.name));
-      if (a) { e.name = a.header; e.c = a.c; e.canvasPoints = a.points; } else e.c = null;
-    });
-  }
+  function relinkExport() { GB.relinkExport(S.scheme, S.roster); }
 
   function loadSample() {
     const d = GB.sampleData();
@@ -376,7 +339,7 @@
     if (is.level === 'warn') a.push(btn('Confirm', 'ack', { key: is.key }, 'primary'));
     if (pre === 'unmatched') a.push(btn('Mark all ' + is.rows.length + ' as not in this class', 'ignoreAll', { slot: is.slot }));
     if (pre === 'missing') a.push(btn('Leave them out of the upload instead', 'excludeMissing', { slot: is.slot }));
-    if (pre === 'nofile') a.push(btn('Count it as 0 for now', 'absentZero', { slot: is.slot }, 'primary'));
+    if (pre === 'nofile') a.push(btn('Not done yet', 'absentPending', { slot: is.slot }, 'primary'), btn('Count it as 0', 'absentZero', { slot: is.slot }));
     if (pre === 'absent') a.push(btn('Undo', 'absentUndo', { slot: is.slot }));
     if (pre === 'bad' && is.ackable) a.push(btn('Count those cells as zero', 'ack', { key: is.key }));
     if (is.key === 'bump-lowest') a.push(btn('Yes, lift it', 'bumpLowest', { v: '1' }, 'primary'), btn('No, it stays', 'bumpLowest', { v: '0' }));
@@ -408,7 +371,7 @@
       let state = 'todo', note = '', dot = String(n + 1);
       if (b) { state = 'bad'; note = b + ' to answer'; dot = '!'; }
       else if (w) { state = 'warn'; note = w + ' to confirm'; dot = '!'; }
-      else if (S.roster && (id !== 'export' || S.res.ready)) { state = 'done'; dot = CHECK; }
+      else if (S.roster && (id !== 'export' || S.res.ready || S.res.readyExceptNotDone)) { state = 'done'; dot = CHECK; }
       return '<button class="st ' + state + '" data-act="go" data-step="' + id + '"' + (S.step === id ? ' aria-current="step"' : '') + '><span class="dot">' + dot +
         '</span><span class="st-text"><span class="st-name">' + label + '</span>' + (note ? '<span class="st-note">' + note + '</span>' : '') + '</span></button>';
     }).join('');
@@ -856,6 +819,8 @@
     if (!S.roster) return h + issuesFor('roster');
     h += openQuestions('review');
     if (S.res.ready) h += '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Ready</div><div class="title">Every student has a grade and nothing is waiting for an answer.</div></div></div>';
+    else if (S.res.readyExceptNotDone) h += '<div class="issue good"><div class="ico">' + SYM.good() + '</div><div><div class="kind">Ready so far</div><div class="title">Everything that can be finished is finished.</div>' +
+      '<div class="detail">Still not done: ' + esc(S.res.notDone.join(', ')) + '. Those parts are left as placeholders, and letter grades wait for them.</div></div></div>';
     const notes = S.res.issues.filter(x => x.level === 'info');
     if (notes.length) h += '<details class="card nums" style="margin-top:0"><summary>' + plural(notes.length, 'note') + ' about the data (nothing you have to do)</summary><div class="mt">' + notes.map(x => issueHtml(x, 'review')).join('') + '</div></details>';
     const p = st.percent;
@@ -947,6 +912,7 @@
   function colStatus(n) {
     const c = n >= 0 && S.res.columns ? S.res.columns[n] : null;
     if (!c) return '';
+    if (c.pending) return '<span class="pill" data-tip="' + esc(c.waiting.join('\n')) + '">Not done yet</span>';
     return c.ready ? '<span class="pill ok">Ready</span>' : '<span class="pill warn" data-tip="' + esc(c.waiting.slice(0, 6).join('\n')) + '">Waiting</span>';
   }
 
@@ -981,12 +947,11 @@
     else {
       h += '<p class="mt"><b>' + plural(ex.count, 'student') + '</b> get values in ' + (partial ? '<b>' + readyIdx.length + ' of ' + mappedIdx.length + '</b> mapped columns.' : plural(readyIdx.length, 'column') + '.') + '</p>';
       if (partial) {
-        const noFile = S.res.issues.filter(i => i.key.indexOf('nofile:') === 0);
-        h += '<div class="issue info mt"><div class="ico">' + SYM.info() + '</div><div><div class="kind">Some columns are waiting</div><div class="title">' + plural(mappedIdx.length - readyIdx.length, 'column') +
-          ' will keep what Canvas already has</div><div class="detail">Waiting: ' +
-          esc(mappedIdx.filter(n => readyIdx.indexOf(n) < 0).map(n => (S.roster.assignments.find(a => a.c === sc.export[n].c) || { name: sc.export[n].name }).name + ' (' + ((S.res.columns[n] && S.res.columns[n].waiting[0]) || 'waiting') + ')').join('; ')) +
-          (noFile.length ? '. If a file does not exist yet, you can count it as 0 so these columns fill in.' : '.') + '</div>' +
-          (noFile.length ? '<div class="acts">' + btn('Count the missing ' + (noFile.length === 1 ? 'file' : 'files') + ' as 0', 'absentZeroAll') + '</div>' : '') + '</div></div>';
+        const wait = mappedIdx.filter(n => readyIdx.indexOf(n) < 0);
+        const allNotDone = wait.every(n => S.res.columns[n] && S.res.columns[n].pending);
+        h += '<div class="issue info mt"><div class="ico">' + SYM.info() + '</div><div><div class="kind">' + (allNotDone ? 'Not done yet' : 'Some columns are waiting') + '</div><div class="title">' + plural(wait.length, 'column') +
+          (wait.length === 1 ? ' keeps' : ' keep') + ' the placeholder from your Canvas export</div><div class="detail">Nothing is written into ' + (wait.length === 1 ? 'it' : 'them') + ', not even a 0: ' +
+          esc(wait.map(n => (S.roster.assignments.find(a => a.c === sc.export[n].c) || { name: sc.export[n].name }).name + ' (' + ((S.res.columns[n] && S.res.columns[n].waiting[0]) || 'waiting') + ')').join('; ')) + '.</div></div></div>';
       }
       h += '<div class="scroll mt"><table><tbody>' + ex.rows.slice(0, 8).map((r, i) => '<tr>' + r.map((c, k) => (i === 0 ? '<th>' : '<td' + (ex.written.indexOf(k) >= 0 && i > S.roster.metaRows.length ? ' class="n"><b' : '') + '>') + esc(c) +
         (i === 0 ? '</th>' : (ex.written.indexOf(k) >= 0 && i > S.roster.metaRows.length ? '</b>' : '') + '</td>')).join('') + '</tr>').join('') + '</tbody></table></div>' +
@@ -1018,7 +983,7 @@
     const view = VIEWS[S.step]();
     const at = STEPS.findIndex(x => x[0] === S.step);
     const open = S.res.issues.filter(i => i.level !== 'info' && i.key !== 'no-roster').length;
-    const status = !S.roster ? '' : S.res.ready ? '<span class="pill ok">Ready to send</span>' : open ? '<span class="pill ' + (S.res.blocking ? 'bad' : 'warn') + '">' + plural(open, 'open question') + '</span>' : '';
+    const status = !S.roster ? '' : S.res.ready ? '<span class="pill ok">Ready to send</span>' : (!open && S.res.readyExceptNotDone) ? '<span class="pill ok">Ready, except what is not done yet</span>' : open ? '<span class="pill ' + (S.res.blocking ? 'bad' : 'warn') + '">' + plural(open, 'open question') + '</span>' : '';
     $('#head').innerHTML = '<div><div class="eyebrow">Step ' + (at + 1) + ' of ' + STEPS.length + '</div><h1>' + esc(S.ui.head.title) + '</h1><p>' + S.ui.head.lead + '</p></div><div class="ph-side">' + status + '</div>';
     $('#main').innerHTML = back + view;
     $('#foot').innerHTML = (at > 0 ? btn('Back', 'go', { step: STEPS[at - 1][0] }) : '<span></span>') +
@@ -1098,7 +1063,7 @@
     useTemplate: () => { S.scheme = GB.templateScheme(); S.welcome = false; refresh(); },
     useBlank: () => { S.scheme = GB.blankScheme(); S.welcome = false; refresh(); },
     pickSetup: () => $('#setupFile').click(),
-    saveSetup: () => download('grade_transfer_setup_' + today() + '.json', JSON.stringify(S.scheme, null, 2)),
+    saveSetup: () => download('grade_transfer_setup_' + today() + '.json', JSON.stringify(GB.packSetup(S.scheme), null, 2), 'application/json'),
     startOver: () => {
       if (!confirm('Remove the files you opened and the work saved in this browser, and start again? Your setup (weights, cutoffs, column choices) is kept.')) return;
       eraseSaved(); S.restoredAt = null; S.rosterRows = null;
@@ -1125,6 +1090,7 @@
     unignore: d => { const m = S.files[d.slot].manual; Object.keys(m).forEach(r => { if (m[r] < 0) delete m[r]; }); refresh(); },
     missingZero: d => { slotOf(d.slot).missingPolicy = 'zero'; refresh(); },
     absentZero: d => { slotOf(d.slot).absentPolicy = 'zero'; refresh(); },
+    absentPending: d => { slotOf(d.slot).absentPolicy = 'pending'; refresh(); },
     absentUndo: d => { slotOf(d.slot).absentPolicy = null; refresh(); },
     absentZeroAll: () => { S.scheme.slots.forEach(x => { if (!S.files[x.id]) x.absentPolicy = 'zero'; }); refresh(); },
     missingUndo: d => { slotOf(d.slot).missingPolicy = null; refresh(); },
@@ -1170,7 +1136,7 @@
         '<p class="mt muted">Use it to carry on at another computer or to keep a backup. Keep it somewhere only you can open, and delete it when grades are done. To share only your weights and cutoffs, use Save setup instead.</p>' +
         '<div class="row mt">' + btn('Save the file', 'saveWorkGo', {}, 'primary') + btn('Cancel', 'closeDlg') + '</div>');
     },
-    saveWorkGo: () => { $('#dlg').close(); download('grade_transfer_work_' + today() + '.json', JSON.stringify(Object.assign({ app: 'grade-transfer-work' }, snapshot())), 'application/json'); },
+    saveWorkGo: () => { $('#dlg').close(); download('grade_transfer_work_' + today() + '.json', JSON.stringify(GB.packWork(snapshot())), 'application/json'); },
     setupInfo: () => dialog('Setup file or work file?',
       '<h4 style="margin-top:0">Setup file</h4><p>Your grading rules only: weights, formulas, letter cutoffs, bonus rule and which columns go where. <b>No student names or grades.</b> Safe to share, and the thing to reuse next term.</p>' +
       '<h4>Work file</h4><p>Everything on this page right now: the files you opened, your answers, and the setup. <b>It contains student names, IDs and grades</b>, so treat it like the gradebook itself.</p>' +
@@ -1233,19 +1199,29 @@
       const file = el.files[0];
       el.value = '';
       if (file) file.text().then(t => {
-        const data = JSON.parse(t);
-        if (!data || data.app !== 'grade-transfer-work') throw new Error('This is not a work file. If it is a setup file, open it with Load setup.');
-        if (!applySession(data)) throw new Error('The file has no class list or score files in it.');
+        let data;
+        try { data = JSON.parse(t); } catch (e) { throw new Error('This is not a Grade Transfer work file.'); }
+        const notes = [];
+        if (!applySession(data, notes)) throw new Error('The file has no class list or score files in it.');
         S.restoredAt = null;
         refresh();
+        showNotes('Your work is open, with a note', notes);
       }).catch(err => { refresh(); dialog('That work file could not be opened', '<p>' + esc(err.message) + '</p>'); });
       return;
     }
     if (el.id === 'setupFile') {
       const file = el.files[0];
       el.value = '';
-      if (file) file.text().then(t => { S.scheme = normalizeScheme(JSON.parse(t)); S.welcome = false; if (S.roster) relinkExport(); Object.keys(S.files).forEach(id => { if (!slotOf(id)) delete S.files[id]; else { autoKey(id); autoValue(id); } }); refresh(); })
-        .catch(err => dialog('That setup file could not be opened', '<p>' + esc(/work file/.test(err.message) ? err.message : err.message + ' If it is a work file, open it with Open work.') + '</p>'));
+      if (file) file.text().then(t => {
+        let data;
+        try { data = JSON.parse(t); } catch (e) { throw new Error('This is not a Grade Transfer setup file.'); }
+        const notes = [];
+        S.scheme = normalizeScheme(data, notes); S.welcome = false;
+        if (S.roster) relinkExport();
+        Object.keys(S.files).forEach(id => { if (!slotOf(id)) delete S.files[id]; else { autoKey(id); autoValue(id); } });
+        refresh();
+        showNotes('Your setup is loaded, with a note', notes);
+      }).catch(err => dialog('That setup file could not be opened', '<p>' + esc(err.message) + '</p>'));
       return;
     }
     if (el.dataset.file) { const file = el.files[0], target = el.dataset.file; el.value = ''; if (file) takeFile(target, file); return; }
@@ -1297,6 +1273,7 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) saveNow(); });
 
   applyTheme();
+  if ($('#ver')) $('#ver').textContent = 'v' + GB.VERSION;
   restore();
   try { const pref = localStorage.getItem(AUTOSAVE_PREF); S.save.on = pref === 'on'; S.save.asked = pref === 'on' || pref === 'off'; } catch (e) { /* storage unavailable */ }
   refresh();

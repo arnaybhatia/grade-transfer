@@ -1,0 +1,349 @@
+{
+  "v": 1,
+  "name": "Homework, two midterms, final, bonus bump",
+  "slots": [
+    {
+      "id": "gs",
+      "label": "Gradescope: all assignments",
+      "keyHeaders": [
+        "SID"
+      ],
+      "keyField": "sisLoginId",
+      "headerRow": null,
+      "dupPolicy": null,
+      "missingPolicy": "zero"
+    },
+    {
+      "id": "final",
+      "label": "Gradescope: final exam",
+      "keyHeaders": [
+        "SID"
+      ],
+      "keyField": "sisLoginId",
+      "headerRow": null,
+      "dupPolicy": null,
+      "missingPolicy": "zero"
+    },
+    {
+      "id": "sec",
+      "label": "Section attendance",
+      "keyHeaders": [
+        "Name"
+      ],
+      "keyField": "name",
+      "headerRow": null,
+      "dupPolicy": null,
+      "missingPolicy": null
+    },
+    {
+      "id": "jam",
+      "label": "Review session sign-ins",
+      "keyHeaders": [
+        "NetID"
+      ],
+      "keyField": "sisLoginId",
+      "headerRow": null,
+      "dupPolicy": null,
+      "missingPolicy": null
+    }
+  ],
+  "components": [
+    {
+      "id": "HW",
+      "name": "Homework",
+      "type": "columns",
+      "slot": "gs",
+      "cols": [
+        {
+          "h": "hw01",
+          "max": null
+        },
+        {
+          "h": "hw02",
+          "max": null
+        },
+        {
+          "h": "hw03",
+          "max": null
+        },
+        {
+          "h": "hw04",
+          "max": null
+        },
+        {
+          "h": "hw05",
+          "max": null
+        },
+        {
+          "h": "hw06",
+          "max": null
+        },
+        {
+          "h": "hw07",
+          "max": null
+        },
+        {
+          "h": "hw08",
+          "max": null
+        }
+      ],
+      "denom": null,
+      "drop": 0,
+      "formula": "",
+      "weight": 30
+    },
+    {
+      "id": "MT1",
+      "name": "Midterm 1",
+      "type": "columns",
+      "slot": "gs",
+      "cols": [
+        {
+          "h": "Midterm I",
+          "max": null
+        }
+      ],
+      "denom": null,
+      "drop": 0,
+      "formula": "",
+      "weight": 0
+    },
+    {
+      "id": "MT2",
+      "name": "Midterm 2",
+      "type": "columns",
+      "slot": "gs",
+      "cols": [
+        {
+          "h": "Midterm II",
+          "max": null
+        }
+      ],
+      "denom": null,
+      "drop": 0,
+      "formula": "",
+      "weight": 25
+    },
+    {
+      "id": "FINAL",
+      "name": "Final exam",
+      "type": "columns",
+      "slot": "final",
+      "cols": [
+        {
+          "h": "Total Score",
+          "max": null
+        }
+      ],
+      "denom": null,
+      "drop": 0,
+      "formula": "",
+      "weight": 30
+    },
+    {
+      "id": "BEST",
+      "name": "Best of midterms",
+      "type": "formula",
+      "slot": null,
+      "cols": [],
+      "denom": null,
+      "drop": 0,
+      "formula": "max(MT1, avg(MT2, FINAL))",
+      "weight": 15
+    }
+  ],
+  "bonus": {
+    "items": [
+      {
+        "id": "b1",
+        "name": "Handouts and participation",
+        "type": "columns",
+        "slot": "gs",
+        "cols": [
+          "Handout01",
+          "Handout02",
+          "Handout03",
+          "Handout04",
+          "Handout05",
+          "Handout06",
+          "Handout07",
+          "Handout08",
+          "Handout09",
+          "Handout10",
+          "Handout11",
+          "Handout12",
+          "Handout13",
+          "Handout14",
+          "Handout15",
+          "Participation"
+        ],
+        "valueHeader": null,
+        "distinctHeader": null,
+        "scale": 1
+      },
+      {
+        "id": "b2",
+        "name": "Section attendance",
+        "type": "lookup",
+        "slot": "sec",
+        "cols": [],
+        "valueHeader": "Section points",
+        "distinctHeader": null,
+        "scale": 1
+      },
+      {
+        "id": "b3",
+        "name": "Review sessions",
+        "type": "count",
+        "slot": "jam",
+        "cols": [],
+        "valueHeader": null,
+        "distinctHeader": null,
+        "scale": 5
+      }
+    ],
+    "rule": {
+      "mode": "step",
+      "op": ">",
+      "threshold": 30,
+      "steps": 1,
+      "bumpLowest": true,
+      "pointsPer": null,
+      "cap": null
+    }
+  },
+  "scale": [
+    {
+      "letter": "A",
+      "min": 93
+    },
+    {
+      "letter": "A-",
+      "min": 90
+    },
+    {
+      "letter": "B+",
+      "min": 87
+    },
+    {
+      "letter": "B",
+      "min": 83
+    },
+    {
+      "letter": "B-",
+      "min": 80
+    },
+    {
+      "letter": "C+",
+      "min": 77
+    },
+    {
+      "letter": "C",
+      "min": 73
+    },
+    {
+      "letter": "C-",
+      "min": 70
+    },
+    {
+      "letter": "D+",
+      "min": 67
+    },
+    {
+      "letter": "D",
+      "min": 63
+    },
+    {
+      "letter": "D-",
+      "min": 60
+    },
+    {
+      "letter": "F",
+      "min": 0
+    }
+  ],
+  "rounding": {
+    "mode": "none",
+    "decimals": 2
+  },
+  "nearMargin": 0.5,
+  "exportDecimals": 2,
+  "export": [
+    {
+      "name": "Homework (30%) (1001)",
+      "c": 6,
+      "canvasPoints": 30,
+      "isNew": false,
+      "kind": "component",
+      "comp": "HW",
+      "outOf": 30
+    },
+    {
+      "name": "Midterm 1 (for information) (1002)",
+      "c": 7,
+      "canvasPoints": 15,
+      "isNew": false,
+      "kind": "component",
+      "comp": "MT1",
+      "outOf": 15
+    },
+    {
+      "name": "Best of midterms (15%) (1003)",
+      "c": 8,
+      "canvasPoints": 15,
+      "isNew": false,
+      "kind": "component",
+      "comp": "BEST",
+      "outOf": 15
+    },
+    {
+      "name": "Midterm 2 (25%) (1004)",
+      "c": 9,
+      "canvasPoints": 25,
+      "isNew": false,
+      "kind": "component",
+      "comp": "MT2",
+      "outOf": 25
+    },
+    {
+      "name": "Final Exam (30%) (1005)",
+      "c": 10,
+      "canvasPoints": 30,
+      "isNew": false,
+      "kind": "component",
+      "comp": "FINAL",
+      "outOf": 30
+    },
+    {
+      "name": "Course grade (percentage) (1006)",
+      "c": 11,
+      "canvasPoints": 100,
+      "isNew": false,
+      "kind": "percent",
+      "comp": null,
+      "outOf": 100
+    },
+    {
+      "name": "Course letter (without bonus) (1007)",
+      "c": 12,
+      "canvasPoints": 0,
+      "isNew": false,
+      "kind": "letter",
+      "comp": null,
+      "outOf": null
+    },
+    {
+      "name": "Course letter (with bonus) (1008)",
+      "c": 13,
+      "canvasPoints": 0,
+      "isNew": false,
+      "kind": "finalLetter",
+      "comp": null,
+      "outOf": null
+    }
+  ],
+  "acks": {
+    "eletter:course letter (without bonus) (1007)": true,
+    "eletter:course letter (with bonus) (1008)": true
+  }
+}

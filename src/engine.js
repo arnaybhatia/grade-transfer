@@ -3,6 +3,8 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
+  GB.VERSION = '1.5.0';       // shown in the page and written into saved files
+  GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
   /** Text a spreadsheet program would run as a formula if the cell were opened there. */
@@ -544,7 +546,7 @@
     const comps = sc.components;
 
     /* ---- which sheets are used, and how ---- */
-    const usedGraded = dict(), usedBonus = dict(), usedCount = dict();
+    const usedGraded = dict(), usedBonus = dict(), usedCount = dict(), pendingSlots = dict();
     comps.forEach(c => { if (c.type === 'columns' && c.slot) usedGraded[c.slot] = true; });
     sc.bonus.items.forEach(b => { if (b.slot) { usedBonus[b.slot] = true; if (b.type === 'count') usedCount[b.slot] = true; } });
 
@@ -555,7 +557,11 @@
       if (!f) {
         if (used && slot.absentPolicy === 'zero') add('info', 'files', 'absent:' + slot.id, '"' + slot.label + '" is not added yet, so everything from it counts as 0',
           'Every student gets 0 for the parts that use this file until you add it.', { slot: slot.id });
-        else if (used) add('block', 'files', 'nofile:' + slot.id, 'Add the file for "' + slot.label + '"', 'Your setup uses scores from it. If you do not have it yet, you can count it as 0 for now.', { slot: slot.id });
+        else if (used && slot.absentPolicy === 'pending') {
+          pendingSlots[slot.id] = true;
+          add('info', 'files', 'absent:' + slot.id, '"' + slot.label + '" is marked as not done yet',
+            'Nothing that needs this file is worked out. In the Canvas file those cells keep the placeholder Canvas already has, and no final letter is given. Add the file when it exists.', { slot: slot.id });
+        } else if (used) add('block', 'files', 'nofile:' + slot.id, 'Add the file for "' + slot.label + '"', 'Your setup uses scores from it. If it does not exist yet, mark it as not done yet.', { slot: slot.id });
         return;
       }
       const headers = f.table.headers;
@@ -983,8 +989,11 @@
         (letters && i.step === 'scale') || (usesBonus && i.step === 'bonus') ||
         (i.step === 'formula' && i.comp == null && (whole || !idsOk)))).map(i => i.title);
       const missing = active.filter(x => exportValue(e, out.students[x.i], sc) == null).length;
-      if (!waiting.length && missing) waiting.push(missing === active.length ? 'It cannot be worked out yet' : missing + ' student(s) have no value yet');
-      return { ready: waiting.length === 0 && active.length > 0, waiting };
+      const notDone = Object.keys(slots).filter(id => pendingSlots[id]).map(id => slotById[id].label);
+      const pending = !waiting.length && missing > 0 && notDone.length > 0;      // held up only by something marked as not done yet
+      if (pending) waiting.push('"' + notDone.join('", "') + '" is not done yet');
+      else if (!waiting.length && missing) waiting.push(missing === active.length ? 'It cannot be worked out yet' : missing + ' student(s) have no value yet');
+      return { ready: waiting.length === 0 && active.length > 0, waiting, pending };
     });
     out.readyColumns = out.columns.map((c, n) => (c && c.ready ? n : -1)).filter(n => n >= 0);
 
@@ -1015,6 +1024,10 @@
     out.blocking = issues.filter(i => i.level === 'block').length;
     out.toConfirm = issues.filter(i => i.level === 'warn').length;
     out.ready = out.blocking === 0 && out.toConfirm === 0 && unresolved.length === 0;
+    out.notDone = Object.keys(pendingSlots).map(id => slotById[id].label);
+    // Everything that can be finished is finished; what is left is only waiting for something marked as not done yet.
+    out.readyExceptNotDone = !out.ready && out.blocking === 0 && out.toConfirm === 0 && out.notDone.length > 0 && out.readyColumns.length > 0 &&
+      out.columns.every(c => !c || c.ready || c.pending);
     return out;
   };
 
@@ -1218,8 +1231,164 @@
     const open = res.issues.filter(i => i.level !== 'info');
     sum.push([]); bold.push(sum.length); sum.push([open.length ? 'Open questions when this file was made' : 'No open questions when this file was made']);
     open.forEach(i => sum.push([i.level === 'block' ? 'Needs an answer' : 'Please confirm', i.title]));
+    res.issues.filter(i => i.key.indexOf('absent:') === 0).forEach(i => sum.push(['Note', i.title]));
     return [{ name: 'Grades', rows: grades, bold: [0], freeze: 1 }, { name: 'Canvas upload', rows: upload, bold: [0], freeze: 1 }, { name: 'Summary', rows: sum, bold }];
   };
+
+  /* ================= saved files: the one place that reads and writes them ================= */
+  //
+  // COMPATIBILITY RULE. A setup file or work file written by any released version must open in every
+  // later version. To keep that true:
+  //   1. Never rename or remove a saved field. New fields are optional and get a default in readSetup.
+  //   2. If a field's meaning has to change, raise GB.FILE_FORMAT by one and add a step to MIGRATIONS
+  //      that rewrites the old shape into the new one. Never edit a step that has shipped.
+  //   3. Save a setup and a work file with the released page and add them to test/fixtures.
+  //      The tests open every file in that folder and check the grades that come out.
+  //
+  const MIGRATIONS = {
+    // 1: old => { ...the same data, in format 2...; return old; },
+  };
+  const ID_RE = /^[A-Za-z_][A-Za-z0-9_]{0,40}$/, RESERVED_ID = /^(__proto__|constructor|prototype)$/;
+  const okId = v => typeof v === 'string' && ID_RE.test(v) && !RESERVED_ID.test(v);
+  const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const oneOf = (v, list, dflt) => (list.indexOf(v) >= 0 ? v : dflt);
+  const text = (v, dflt) => (typeof v === 'string' ? v : v == null ? dflt : String(v));
+
+  function migrate(o, notes, what) {
+    let f = Number(o.v);
+    if (!(f >= 1)) f = 1;                              // files from before the field existed are format 1
+    if (f > GB.FILE_FORMAT) {
+      notes.push('This ' + what + ' was saved by a newer version of Grade Transfer. Anything this version does not know about is ignored, so look over the settings. Updating the page avoids this.');
+      return o;
+    }
+    while (f < GB.FILE_FORMAT) {
+      if (!MIGRATIONS[f]) throw new Error('This ' + what + ' is in an old format that this version cannot convert.');
+      o = MIGRATIONS[f](o); f++;
+    }
+    return o;
+  }
+
+  /**
+   * Read a setup (grading rules, no student data) saved by this or any earlier version.
+   * Returns { scheme, notes }. Missing fields get defaults, unknown fields are kept, the caller's object is not touched.
+   * opts.keepAnswers keeps the answers that belong to one set of files (confirmations, "count as 0" choices);
+   * a plain setup file drops them, because the next term's files need their own answers.
+   */
+  GB.readSetup = function (raw, opts) {
+    const keep = !!(opts && opts.keepAnswers), notes = [];
+    if (isObj(raw) && raw.app === 'grade-transfer-work') throw new Error('This is a work file, not a setup file. Open it with Open work.');
+    if (!isObj(raw) || !Array.isArray(raw.slots) || !Array.isArray(raw.components)) throw new Error('This is not a Grade Transfer setup file.');
+    let o;
+    try { o = JSON.parse(JSON.stringify(raw)); } catch (e) { throw new Error('This setup file is damaged or was not made by this page.'); }
+    o = migrate(o, notes, 'setup file');
+    const items = isObj(o.bonus) && Array.isArray(o.bonus.items) ? o.bonus.items : [];
+    if (o.slots.length > 60 || o.components.length > 200 || items.length > 200 || (Array.isArray(o.scale) && o.scale.length > 60) || (Array.isArray(o.export) && o.export.length > 400))
+      throw new Error('This setup file is larger than this page accepts.');
+    if (!o.slots.every(x => isObj(x) && okId(x.id)) || !items.every(x => isObj(x) && okId(x.id)) || !o.components.every(isObj) ||
+        (Array.isArray(o.scale) && !o.scale.every(isObj)) || (Array.isArray(o.export) && !o.export.every(isObj)))
+      throw new Error('This setup file is damaged or was not made by this page.');
+    if (new Set(o.slots.map(x => x.id)).size !== o.slots.length) throw new Error('This setup file lists the same file slot twice.');
+
+    const b = GB.blankScheme();
+    const sc = Object.assign({}, b, o);
+    delete sc.app; delete sc.savedWith;
+    sc.v = GB.FILE_FORMAT;
+    sc.name = text(o.name, b.name);
+    sc.slots = o.slots.map(x => Object.assign({}, x, {
+      label: text(x.label, x.id),
+      keyHeaders: Array.isArray(x.keyHeaders) && x.keyHeaders.length && x.keyHeaders.every(h => typeof h === 'string') ? x.keyHeaders : null,
+      keyField: oneOf(x.keyField, GB.ROSTER_FIELDS.map(f => f[0]), null),
+      headerRow: typeof x.headerRow === 'number' && x.headerRow >= 0 ? x.headerRow : null,
+      dupPolicy: oneOf(x.dupPolicy, ['first', 'last', 'max', 'sum'], null),
+      missingPolicy: null,                                               // no longer used: a student with no row counts as 0
+      absentPolicy: keep ? oneOf(x.absentPolicy, ['zero', 'pending'], null) : null
+    }));
+    sc.components = o.components.map(x => Object.assign({}, x, {
+      id: text(x.id, ''), name: text(x.name, ''), type: x.type === 'formula' ? 'formula' : 'columns', slot: typeof x.slot === 'string' ? x.slot : null,
+      cols: (Array.isArray(x.cols) ? x.cols : []).filter(c => typeof c === 'string' || (isObj(c) && typeof c.h === 'string'))
+        .map(c => (typeof c === 'string' ? { h: c, max: null } : Object.assign({}, c, { max: c.max === undefined ? null : c.max }))),
+      denom: x.denom === undefined ? null : x.denom, drop: x.drop == null ? 0 : x.drop, formula: text(x.formula, ''), weight: x.weight === undefined ? '' : x.weight
+    }));
+    sc.bonus = {
+      items: items.map(x => Object.assign({}, x, {
+        name: text(x.name, ''), type: oneOf(x.type, ['columns', 'lookup', 'count'], 'columns'), slot: typeof x.slot === 'string' ? x.slot : null,
+        cols: (Array.isArray(x.cols) ? x.cols : []).filter(h => typeof h === 'string'),
+        valueHeader: typeof x.valueHeader === 'string' ? x.valueHeader : null, distinctHeader: typeof x.distinctHeader === 'string' ? x.distinctHeader : null,
+        scale: x.scale === undefined ? 1 : x.scale
+      })),
+      rule: Object.assign({}, b.bonus.rule, isObj(o.bonus) && isObj(o.bonus.rule) ? o.bonus.rule : {})
+    };
+    sc.bonus.rule.mode = oneOf(sc.bonus.rule.mode, ['none', 'step', 'points'], 'none');
+    sc.bonus.rule.op = oneOf(sc.bonus.rule.op, ['>', '>='], '>');
+    if (sc.bonus.rule.bumpLowest !== true && sc.bonus.rule.bumpLowest !== false) sc.bonus.rule.bumpLowest = null;
+    sc.scale = Array.isArray(o.scale) && o.scale.length ? o.scale.map(x => Object.assign({}, x, { letter: text(x.letter, ''), min: x.min === undefined ? '' : x.min })) : b.scale;
+    sc.rounding = Object.assign({}, b.rounding, isObj(o.rounding) ? o.rounding : {});
+    sc.rounding.mode = oneOf(sc.rounding.mode, ['none', 'round'], 'none');
+    if (o.nearMargin === undefined) sc.nearMargin = b.nearMargin;
+    if (o.exportDecimals === undefined) sc.exportDecimals = b.exportDecimals;
+    const kinds = ['none', 'component', 'percent', 'finalPercent', 'letter', 'finalLetter', 'bonus'];
+    let unknownKinds = 0;
+    sc.export = (Array.isArray(o.export) ? o.export : []).map(x => {
+      if (x.kind != null && kinds.indexOf(x.kind) < 0) unknownKinds++;
+      return Object.assign({}, x, { name: text(x.name, ''), isNew: !!x.isNew, kind: oneOf(x.kind, kinds, 'none'), comp: typeof x.comp === 'string' ? x.comp : null,
+        c: keep && typeof x.c === 'number' ? x.c : null, canvasPoints: typeof x.canvasPoints === 'number' ? x.canvasPoints : null });
+    });
+    if (unknownKinds) notes.push(unknownKinds + ' Canvas column(s) used a setting this version does not know. They are set to "Leave unchanged".');
+    sc.acks = keep && isObj(o.acks) ? o.acks : {};
+    return { scheme: sc, notes };
+  };
+
+  /**
+   * Read a work file or an autosaved session (everything, student data included) from this or any earlier version.
+   * Returns { session, notes } with every cell as text. Throws a plain-language Error when the file cannot be used.
+   */
+  GB.readWork = function (raw) {
+    const bad = () => { throw new Error('This file is damaged or was not made by this page.'); };
+    if (isObj(raw) && Array.isArray(raw.slots) && Array.isArray(raw.components) && !raw.scheme) throw new Error('This is a setup file, not a work file. Open it with Load setup.');
+    if (!isObj(raw) || !isObj(raw.scheme)) bad();
+    const notes = [];
+    const o = migrate(Object.assign({}, raw), notes, 'work file');
+    const rowsOk = r => Array.isArray(r) && r.length <= 200000 && r.every(x => Array.isArray(x) && x.length <= 5000);
+    const cells = r => r.map(x => x.map(c => (c == null ? '' : String(c))));
+    if (o.rosterRows != null && !rowsOk(o.rosterRows)) bad();
+    if (o.files != null && !isObj(o.files)) bad();
+    if (o.excluded != null && !isObj(o.excluded)) bad();
+    const got = GB.readSetup(o.scheme, { keepAnswers: true });
+    const files = {};
+    Object.keys(o.files || {}).forEach(id => {
+      const f = o.files[id];
+      if (!okId(id) || !isObj(f) || !rowsOk(f.rows) || (f.manual != null && !isObj(f.manual))) bad();
+      const manual = {};
+      Object.keys(f.manual || {}).forEach(k => { const v = Number(f.manual[k]); if (/^\d+$/.test(k) && Number.isInteger(v)) manual[k] = v; });
+      files[id] = { name: text(f.name, 'file'), rows: cells(f.rows), manual };
+    });
+    const excluded = {};
+    Object.keys(o.excluded || {}).forEach(k => { if (/^\d+$/.test(k) && o.excluded[k]) excluded[k] = true; });
+    return {
+      session: { v: GB.FILE_FORMAT, at: typeof o.at === 'number' && isFinite(o.at) ? o.at : 0, step: text(o.step, 'roster'), rosterName: text(o.rosterName, 'Canvas export'),
+        rosterRows: o.rosterRows ? cells(o.rosterRows) : null, files, excluded, scheme: got.scheme },
+      notes: notes.concat(got.notes)
+    };
+  };
+
+  /**
+   * Point each saved Canvas column at the matching column of this term's export: first by exact header,
+   * then by name without the Canvas ID in brackets (the ID changes every term). Unmatched ones get c = null.
+   */
+  GB.relinkExport = function (scheme, roster) {
+    const base = h => { const m = /^(.*\S)\s*\((\d+)\)$/.exec(h); return (m ? m[1] : h).trim().toLowerCase(); };
+    const cols = roster.assignments.filter(x => !x.readOnly);
+    scheme.export.forEach(e => {
+      if (e.isNew) return;
+      const hit = cols.find(x => x.header === e.name) || cols.find(x => base(x.header) === base(e.name));
+      if (hit) { e.name = hit.header; e.c = hit.c; e.canvasPoints = hit.points; } else e.c = null;
+    });
+  };
+
+  /** What "Save setup" writes. The markers come first; every field of the setup follows unchanged. */
+  GB.packSetup = scheme => Object.assign({ app: 'grade-transfer-setup', v: GB.FILE_FORMAT, savedWith: GB.VERSION }, scheme, { v: GB.FILE_FORMAT });
+  /** What "Save work" and autosave write. */
+  GB.packWork = snap => Object.assign({ app: 'grade-transfer-work', v: GB.FILE_FORMAT, savedWith: GB.VERSION }, snap, { v: GB.FILE_FORMAT });
 
   /* ================= made-up sample data ================= */
 

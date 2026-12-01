@@ -58,7 +58,8 @@ You do not need everything before you can use it. If the final exam has not happ
 
 - Every part that can be worked out is worked out. Parts that depend on something missing wait, and say what they are waiting for.
 - On **Send to Canvas**, each column is marked **Ready** or **Waiting**. The Canvas file always has every column; only the ready ones are filled in, and a waiting column keeps what Canvas already had. So you can upload homework now and the final later.
-- If a file does not exist yet (the final has not happened), one click counts it as 0 for now, so every column fills in the way a spreadsheet with an empty final would. Undo it when the file arrives.
+- If a file does not exist yet (the final has not happened), mark it **Not done yet**. Everything that needs it is left as a placeholder: the Canvas file keeps what Canvas already has in those cells, nothing is written as 0, and no final letter is given. The page then shows "Ready, except what is not done yet" instead of an open question.
+- If nothing will ever come for a file (a bonus sheet nobody signed), choose **Count it as 0** instead. Either choice can be undone, and neither matters once the file is added.
 - **Review** shows the grade so far: the available parts re-scaled to 100, with how much of the grade that covers. No letter is given until the grade is complete.
 - An open question only holds up the columns it affects. An unanswered bonus question does not block the homework column.
 
@@ -108,6 +109,14 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 - A setup file never contains student data. Opened next term, the page re-links everything it can and asks about anything that changed (a renamed assignment, a new Canvas column ID).
 - Nothing here is ever sent anywhere. On a shared computer, leave autosave off or use **Start over** when you finish.
 
+### Files from older versions
+
+A setup file or work file saved by any released version opens in every later version, and so does work that an older version autosaved in the browser. The version is shown under the name at the top left and written into each saved file.
+
+- Anything a newer version added is filled in with its default when an older file is opened.
+- Opening a file from a *newer* version than the page you are using still works: it opens with a note, and anything the older page does not understand is left alone or ignored.
+- A setup file handed to **Open work**, or a work file handed to **Load setup**, is refused with a message naming the right button.
+
 ## The Canvas file
 
 The download is your Canvas export with data added. It has every column and every row of the export, in the same order, and only the grade cells you mapped are filled in. The Manual Posting and Points Possible rows, the read-only totals, the override columns, columns you did not map, and students you left out are exactly as Canvas wrote them. A column that is new to Canvas is added at the far right.
@@ -154,6 +163,12 @@ node test/test_engine.js # run the engine tests
 - `src/engine.js`: all parsing, matching and grading logic, plus the Excel writer. Pure functions with no browser dependencies.
 - `src/app.js`: the interface.
 - `src/style.css`, `src/shell.html`: styles and the page skeleton.
+
+**Keeping saved files compatible.** `test/fixtures` holds real setup, work and autosave files saved by each released version of the page. The tests open every one of them and check that all 72 sample students get exactly the grades they got when the file was saved. Before changing anything that is saved:
+
+1. Never rename or remove a saved field. Add new fields as optional and give them a default in `GB.readSetup`.
+2. If a field's meaning must change, raise `GB.FILE_FORMAT` and add a step to `MIGRATIONS` in `src/engine.js`. Never edit a step that has shipped.
+3. After a release, save a setup and a work file with it and add them to `test/fixtures` (see the note in that folder).
 
 The tests check the engine against an independent spreadsheet-style calculation for every student in the sample class, the edge cases listed above, and a set of hostile inputs (formula-like cells, overflowing numbers, injected names, random garbage).
 

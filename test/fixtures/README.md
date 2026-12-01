@@ -1,0 +1,18 @@
+# Saved-file fixtures
+
+Real files saved by released versions of the page, used by `test/test_engine.js` to prove that old files keep opening.
+All data in them is the built-in made-up sample class. **Never edit these files.** Add new ones.
+
+| File | What it is |
+|---|---|
+| `setup_<commit>.json` | What **Save setup** wrote in that release |
+| `work_<commit>.json` | What **Save work** wrote (the button exists from `9229007` on) |
+| `autosave_<commit>.json` | The session that release autosaved in the browser |
+| `expected_sample.json` | Every student's grade, letter and bonus at the moment those files were saved |
+
+## Adding fixtures for a new release
+
+1. Open the released `index.html`, click **Try it with made-up data**, and answer every question until the page says it is ready (mark the unmatched rows as not in the class, lift the lowest letter: yes, confirm the letter columns).
+2. Click **Save setup** and **Save work**. Rename the downloads to `setup_<commit>.json` and `work_<commit>.json` and put them here.
+3. Add the commit to the `RELEASES` list and the work file to the list in the work-file test in `test/test_engine.js`.
+4. Run `node test/test_engine.js`. If an older fixture stops opening, fix the reader or add a migration. Do not change the fixture.

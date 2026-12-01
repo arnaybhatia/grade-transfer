@@ -614,4 +614,163 @@ test('hostile: random garbage never throws and never yields a grade from a non-n
   }
 });
 
+/* ---------- files saved by earlier versions must keep opening ---------- */
+// test/fixtures holds real files, saved by clicking Save setup / Save work in each released version of the
+// page (named by the commit they came from), with the made-up sample class. Never edit them: add new ones.
+const fs = require('fs');
+const FIX = path.join(__dirname, 'fixtures');
+const fixture = name => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
+const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386'];
+const EXPECTED = fixture('expected_sample.json');
+
+/** Rebuild the page's state from a saved session, the way the page does when it opens one. */
+function stateFromSession(x) {
+  const rosterTable = GB.makeTable(x.rosterRows, 1);
+  const st = { rosterTable, roster: GB.analyzeCanvas(rosterTable), files: {}, excluded: Object.assign({}, x.excluded), scheme: x.scheme };
+  Object.keys(x.files).forEach(id => {
+    const slot = x.scheme.slots.find(q => q.id === id);
+    if (!slot) return;
+    const table = GB.makeTable(x.files[id].rows, slot.headerRow == null ? null : slot.headerRow);
+    st.files[id] = { name: x.files[id].name, table, an: GB.analyzeSource(table), manual: x.files[id].manual };
+  });
+  GB.relinkExport(st.scheme, st.roster);
+  return st;
+}
+function sameAsExpected(res, label) {
+  assert.strictEqual(res.students.length, EXPECTED.length, label);
+  res.students.forEach((r, i) => {
+    const e = EXPECTED[i];
+    assert.strictEqual(r.ids.sisLoginId, e.login, label + ' student ' + i);
+    assert.strictEqual(!!r.excluded, e.excluded, label + ' ' + e.login + ' left out');
+    if (e.excluded) return;
+    close(r.percent, e.percent, label + ' ' + e.login + ' percent');
+    close(r.bonus.total, e.bonus, label + ' ' + e.login + ' bonus');
+    assert.strictEqual(r.letter, e.letter, label + ' ' + e.login + ' letter');
+    assert.strictEqual(r.finalLetter, e.final, label + ' ' + e.login + ' final letter');
+  });
+}
+
+test('compat: a setup file from every released version opens and grades the class the same way', () => {
+  RELEASES.forEach(sha => {
+    const raw = fixture('setup_' + sha + '.json'), before = JSON.stringify(raw);
+    const got = GB.readSetup(raw);
+    assert.strictEqual(JSON.stringify(raw), before, sha + ': reading does not change the file contents');
+    assert.deepStrictEqual(got.notes, [], sha);
+    const sc = got.scheme;
+    assert.deepStrictEqual(sc.slots.map(x => x.id), ['gs', 'final', 'sec', 'jam'], sha);
+    assert.deepStrictEqual(sc.components.map(c => c.id + ':' + c.weight), ['HW:30', 'MT1:0', 'MT2:25', 'FINAL:30', 'BEST:15'], sha);
+    assert.strictEqual(sc.bonus.rule.threshold, 30); assert.strictEqual(sc.bonus.rule.bumpLowest, true); assert.strictEqual(sc.export.length, 8);
+    assert.deepStrictEqual(sc.acks, {}, sha + ': confirmations are not carried into a new term');
+    // use it on this term's files: the saved column choices and match columns still apply
+    const d = GB.sampleData();
+    const st = stateFromSession({ rosterRows: d.canvas, excluded: { 72: true }, scheme: sc,
+      files: { gs: { name: 'a', rows: d.gradescope, manual: {} }, final: { name: 'b', rows: d.final, manual: {} }, sec: { name: 'c', rows: d.sections, manual: {} }, jam: { name: 'd', rows: d.jam, manual: {} } } });
+    assert.ok(sc.export.every(e => e.c != null), sha + ': every saved Canvas column was found again');
+    let res = GB.compute(st);
+    assert.deepStrictEqual(blocksOf(res), ['unmatched:gs', 'unmatched:jam'], sha + ': only this term\'s data questions are open');
+    res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
+    res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
+    warnsOf(GB.compute(st)).forEach(k => { st.scheme.acks[k] = true; });
+    res = GB.compute(st);
+    assert.ok(res.ready, sha + ' ' + JSON.stringify(res.issues.filter(i => i.level !== 'info').map(i => i.key)));
+    sameAsExpected(res, 'setup ' + sha);
+  });
+});
+
+test('compat: work files and autosaved sessions from released versions reopen with identical grades', () => {
+  ['work_9229007.json', 'work_e0d8386.json', 'autosave_1ce7304.json', 'autosave_e0d8386.json'].forEach(name => {
+    const got = GB.readWork(fixture(name));
+    assert.deepStrictEqual(got.notes, [], name);
+    const x = got.session;
+    assert.strictEqual(x.step, 'review', name + ': it reopens on the step it was saved on');
+    assert.deepStrictEqual(Object.keys(x.files), ['gs', 'final', 'sec', 'jam'], name);
+    assert.deepStrictEqual(x.excluded, { 72: true }, name);
+    assert.strictEqual(Object.keys(x.files.gs.manual).length, 2, name + ': rows marked as not in the class are remembered');
+    const res = GB.compute(stateFromSession(x));
+    assert.ok(res.ready, name + ' ' + JSON.stringify(res.issues.filter(i => i.level !== 'info').map(i => i.key)));
+    assert.strictEqual(res.stats.graded, 72, name);
+    sameAsExpected(res, name);
+  });
+});
+
+test('compat: what this version saves reads back unchanged, and keeps the fields older versions look for', () => {
+  const { st } = readySample();
+  const packed = JSON.parse(JSON.stringify(GB.packSetup(st.scheme)));
+  assert.strictEqual(packed.app, 'grade-transfer-setup'); assert.strictEqual(packed.v, GB.FILE_FORMAT); assert.strictEqual(packed.savedWith, GB.VERSION);
+  assert.ok(Array.isArray(packed.slots) && Array.isArray(packed.components), 'the first release only checked for these two lists');
+  const again = GB.readSetup(packed).scheme;
+  assert.deepStrictEqual(again.components, GB.readSetup(st.scheme).scheme.components);
+  assert.strictEqual(again.app, undefined); assert.strictEqual(again.savedWith, undefined);
+  assert.deepStrictEqual(GB.readSetup(JSON.parse(JSON.stringify(GB.packSetup(again)))).scheme, again, 'saving and loading twice changes nothing');
+  const d = GB.sampleData();
+  const snap = { at: 5, step: 'export', rosterName: 'c.csv', rosterRows: d.canvas, excluded: { 72: true }, scheme: st.scheme,
+    files: { gs: { name: 'g', rows: d.gradescope, manual: st.files.gs.manual }, final: { name: 'f', rows: d.final, manual: {} }, sec: { name: 's', rows: d.sections, manual: {} }, jam: { name: 'j', rows: d.jam, manual: st.files.jam.manual } } };
+  const work = JSON.parse(JSON.stringify(GB.packWork(snap)));
+  assert.strictEqual(work.app, 'grade-transfer-work'); assert.strictEqual(work.v, GB.FILE_FORMAT);
+  const back = GB.readWork(work).session;
+  assert.deepStrictEqual(back.scheme.acks, st.scheme.acks, 'a work file keeps its confirmations');
+  const res = GB.compute(stateFromSession(back));
+  assert.ok(res.ready); sameAsExpected(res, 'round trip');
+});
+
+test('compat: sparse, newer and wrong files are handled without guessing or crashing', () => {
+  // the least a setup can contain: everything else is filled in, and the page then asks for what is missing
+  const tinySetup = GB.readSetup({ slots: [{ id: 's1' }], components: [{ id: 'A' }] }).scheme;
+  assert.strictEqual(tinySetup.slots[0].label, 's1'); assert.deepStrictEqual(tinySetup.components[0].cols, []);
+  assert.strictEqual(tinySetup.components[0].weight, ''); assert.strictEqual(tinySetup.bonus.rule.mode, 'none');
+  assert.strictEqual(tinySetup.scale.length, 12); assert.strictEqual(tinySetup.exportDecimals, 2); assert.strictEqual(tinySetup.nearMargin, 0.5);
+  const st = baseState(tinySetup, [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1']]);
+  assert.doesNotThrow(() => GB.compute(st));
+  assert.ok(blocksOf(GB.compute(st)).some(k => k.indexOf('weight:') === 0), 'a missing weight is asked for, not assumed');
+  // older spelling tolerated: columns given as plain names
+  assert.deepStrictEqual(GB.readSetup({ slots: [{ id: 's1' }], components: [{ id: 'A', cols: ['hw1', { h: 'hw2', max: 5 }, 7, null] }] }).scheme.components[0].cols, [{ h: 'hw1', max: null }, { h: 'hw2', max: 5 }]);
+  // a file from a newer version opens with a warning; what it does not understand is kept or neutralised
+  const future = GB.readSetup({ v: 99, slots: [{ id: 's1', hologram: true }], components: [], export: [{ name: 'X', kind: 'hologram' }], shinyNewThing: { a: 1 } });
+  assert.ok(future.notes.length >= 2 && /newer version/.test(future.notes[0]), JSON.stringify(future.notes));
+  assert.strictEqual(future.scheme.slots[0].hologram, true); assert.deepStrictEqual(future.scheme.shinyNewThing, { a: 1 });
+  assert.strictEqual(future.scheme.export[0].kind, 'none');
+  // the wrong kind of file says which button to use
+  assert.throws(() => GB.readSetup(fixture('work_e0d8386.json')), /Open work/);
+  assert.throws(() => GB.readWork(fixture('setup_e0d8386.json')), /Load setup/);
+  [null, 5, 'x', [], {}, { slots: 5, components: [] }, { slots: [{ id: '__proto__' }], components: [] }, { slots: [{ id: 'a' }, { id: 'a' }], components: [] }].forEach(v => assert.throws(() => GB.readSetup(v), Error, JSON.stringify(v)));
+  [null, {}, { scheme: 5 }, { scheme: { slots: [], components: [] }, rosterRows: 'no' }, { scheme: { slots: [], components: [] }, files: { s1: { rows: 7 } } }, { scheme: { slots: [], components: [] }, files: { constructor: { rows: [] } } }]
+    .forEach(v => assert.throws(() => GB.readWork(v), Error, JSON.stringify(v)));
+  // a setup forgets one term's answers; a work file keeps them
+  const withAnswers = { slots: [{ id: 's1', absentPolicy: 'zero' }], components: [], acks: { 'wsum:95': true }, export: [{ name: 'HW (5)', kind: 'percent', c: 9 }] };
+  const asSetup = GB.readSetup(withAnswers).scheme, asWork = GB.readWork({ scheme: withAnswers }).session.scheme;
+  assert.deepStrictEqual([asSetup.acks, asSetup.slots[0].absentPolicy, asSetup.export[0].c], [{}, null, null]);
+  assert.deepStrictEqual([asWork.acks, asWork.slots[0].absentPolicy, asWork.export[0].c], [{ 'wsum:95': true }, 'zero', 9]);
+  // numbers saved by a spreadsheet as numbers come back as text cells
+  assert.deepStrictEqual(GB.readWork({ scheme: { slots: [], components: [] }, rosterRows: [['Student', 'ID'], ['A, B', 7, null]] }).session.rosterRows, [['Student', 'ID'], ['A, B', '7', '']]);
+});
+
+test('not done yet: a missing file leaves placeholders instead of zeros', () => {
+  const { st, d } = readySample();
+  delete st.files.final;
+  st.scheme.slots[1].absentPolicy = 'pending';
+  const res = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(res), [], 'marking it as not done yet answers the question');
+  assert.ok(res.issues.some(i => i.key === 'absent:final' && i.level === 'info' && /not done yet/.test(i.title)));
+  assert.deepStrictEqual(res.notDone, ['Gradescope: final exam']);
+  assert.deepStrictEqual(res.columns.map(c => [c.ready, !!c.pending]), [[true, false], [false, true], [false, true], [false, true]]);
+  assert.ok(/not done yet/.test(res.columns[1].waiting[0]));
+  assert.ok(!res.ready && res.readyExceptNotDone, 'nothing is open, only the final is outstanding');
+  const s1 = res.students[1];
+  assert.strictEqual(s1.percent, null); assert.strictEqual(s1.letter, '', 'no letter while the final is not done');
+  assert.ok(s1.soFar.percent > 0 && s1.soFar.weight === 55);
+  const rows = GB.parseDelimited(GB.buildCanvasCSV(st, res, res.readyColumns).csv).rows;
+  rows.slice(3, 75).forEach((r, i) => {
+    assert.ok(r[6] !== '', 'homework is filled in');
+    assert.deepStrictEqual([r[8], r[11], r[13]], [d.canvas[3 + i][8], d.canvas[3 + i][11], d.canvas[3 + i][13]], 'not-done columns keep the placeholder from the Canvas export, not a 0');
+  });
+  // counting it as 0 instead is still possible, and is a different result
+  st.scheme.slots[1].absentPolicy = 'zero';
+  const z = GB.compute(st);
+  assert.ok(z.ready && !z.readyExceptNotDone && z.students[1].percent != null);
+  // when the file arrives, the choice no longer matters
+  const full = readySample(); full.st.scheme.slots[1].absentPolicy = 'pending';
+  const done = GB.compute(full.st);
+  assert.ok(done.ready && !done.issues.some(i => i.key === 'absent:final')); sameAsExpected(done, 'final added');
+});
+
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');
