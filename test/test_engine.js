@@ -620,7 +620,7 @@ test('hostile: random garbage never throws and never yields a grade from a non-n
 const fs = require('fs');
 const FIX = path.join(__dirname, 'fixtures');
 const fixture = name => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
-const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386'];
+const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386', '38a5d22'];
 const EXPECTED = fixture('expected_sample.json');
 
 /** Rebuild the page's state from a saved session, the way the page does when it opens one. */
@@ -678,7 +678,7 @@ test('compat: a setup file from every released version opens and grades the clas
 });
 
 test('compat: work files and autosaved sessions from released versions reopen with identical grades', () => {
-  ['work_9229007.json', 'work_e0d8386.json', 'autosave_1ce7304.json', 'autosave_e0d8386.json'].forEach(name => {
+  ['work_9229007.json', 'work_e0d8386.json', 'work_38a5d22.json', 'autosave_1ce7304.json', 'autosave_e0d8386.json', 'autosave_38a5d22.json'].forEach(name => {
     const got = GB.readWork(fixture(name));
     assert.deepStrictEqual(got.notes, [], name);
     const x = got.session;

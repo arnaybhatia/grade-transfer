@@ -8,6 +8,7 @@ All data in them is the built-in made-up sample class. **Never edit these files.
 | `setup_<commit>.json` | What **Save setup** wrote in that release |
 | `work_<commit>.json` | What **Save work** wrote (the button exists from `9229007` on) |
 | `autosave_<commit>.json` | The session that release autosaved in the browser |
+| `*_38a5d22.json` | The same three files from v1.5.0, the first release that writes its version into them |
 | `expected_sample.json` | Every student's grade, letter and bonus at the moment those files were saved |
 
 ## Adding fixtures for a new release
