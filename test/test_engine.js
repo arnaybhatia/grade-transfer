@@ -2099,7 +2099,7 @@ test('custom rules: a share wrapped in arithmetic or a function is still checked
   ['GRADE + BONUS >= 90', 'FINAL > HANDOUTS', 'max(FINAL, HANDOUTS) > 0', 'sum(HW, BONUS) > 1'].forEach(src => assert.ok(/mixes two scales/.test(bad(src)), src + ' -> ' + bad(src)));
   // written correctly, including the deliberate conversions, nothing is refused
   ['avg(HW, FINAL) >= 65%', '(HW + FINAL) / 2 >= 0.65', 'FINAL * 100 > 50', 'GRADE * 100 + BONUS >= 90', 'GRADE + BONUS / 100 >= 90%', 'HW + FINAL > 1.5', 'HANDOUTS / 25 >= 80%',
-    'HANDOUTS >= 20 and FINAL > 0', 'BONUS > 35 or HANDOUTS >= 8', 'GRADE >= 59.5% and not (FINAL = 0)', 'FINAL > 1', 'FINAL >= 0.5', 'round(GRADE * 100) >= 90', 'if(FINAL > 0, BONUS, 0) > 30',
+    'HANDOUTS >= 20 and FINAL > 0', 'BONUS > 35 or HANDOUTS >= 8', 'GRADE >= 59.5% and not (FINAL = 0)', 'FINAL > 100%', 'FINAL >= 0.5', 'round(GRADE * 100) >= 90', 'if(FINAL > 0, BONUS, 0) > 30',
     'FINAL / HW > 2', 'HANDOUTS * 2 > 40', 'abs(HW - FINAL) < 10%'].forEach(src => assert.strictEqual(bad(src), '', src));
   // the rule the review used: it is refused instead of quietly never applying its second half
   const r = GB.compute(ruleState([{ when: 'HANDOUTS >= 20 or avg(HW, FINAL) >= 65', lowest: true }]));
@@ -2212,10 +2212,10 @@ test('custom rules: the share/points check covers every function name, weighted 
   // the sign of the number is kept in the message
   assert.ok(/compared with -50\. Write -50%/.test(bad('GRADE > -50')), bad('GRADE > -50'));
   // what an instructor may write is accepted, extra credit above 100% included
-  ['FINAL >= 1.05', 'FINAL > 1.5', 'GRADE <= 2', 'FINAL >= HW + 10%', 'FINAL >= HW + 0.1', 'GRADE + 5% >= 90%', 'GRADE + 0.05 >= 0.9', 'FINAL - 50% > 0', '(2 * HW + 3 * FINAL) / 5 >= 90%',
+  ['FINAL >= 105%', 'HW + FINAL > 1.5', 'GRADE <= 200%', 'FINAL >= HW + 10%', 'FINAL >= HW + 0.1', 'GRADE + 5% >= 90%', 'GRADE + 0.05 >= 0.9', 'FINAL - 50% > 0', '(2 * HW + 3 * FINAL) / 5 >= 90%',
     'average(HW, FINAL) >= 0.9', 'mean(HW, FINAL) >= 90%', 'FINAL * 1.05 >= 90%', 'HW * 0.4 + FINAL * 0.6 >= 60%', 'FINAL * 100 > 50', 'FINAL * 100 >= HW * 100 + 10', 'GRADE * 100 + BONUS >= 90',
     'GRADE + BONUS / 100 >= 90%', 'HANDOUTS / 25 >= 80%', 'HANDOUTS + 5 >= 20', 'HANDOUTS >= 1', 'BONUS >= 0.5', 'HANDOUTS >= BONUS - 5', '1 - GRADE < 10%', 'abs(HW - FINAL) <= 0.2', 'round(GRADE, 3) >= 0.895',
-    'max(FINAL, 0.5) > HW', 'FINAL > 0', 'FINAL = 1', 'HW != 0 and FINAL < 1', 'FINAL / HW >= 1.5', 'HANDOUTS * 100 / 25 >= 80', 'if(FINAL > 0, HANDOUTS, 0) >= 20', 'FINAL * 100 / 100 > 50%',
+    'max(FINAL, 0.5) > HW', 'FINAL > 0', 'FINAL = 100%', 'HW != 0 and FINAL < 100%', 'FINAL / HW >= 1.5', 'HANDOUTS * 100 / 25 >= 80', 'if(FINAL > 0, HANDOUTS, 0) >= 20', 'FINAL * 100 / 100 > 50%',
     'floor(GRADE * 100) >= 90', 'GRADE * 100 >= 89.5', '-FINAL < -50%'].forEach(src => assert.strictEqual(bad(src), '', src));
   // amounts: percentage points, so a share on its own is the * 100 that was forgotten
   const amt = amount => GB.compute(ruleState([{ when: 'FINAL > 0', then: 'points', amount }]));
@@ -2276,13 +2276,102 @@ test('custom rules: confirmations follow every part and weight, and an export fo
   // export: with no rounding, 92.996 is A-, and no column may print 93 next to it
   const t = tiny([part('HW', 'hw', 100, 100000)], [['ID', 'hw'], ['1', '92996'], ['2', '89500']]);
   const c = (formula, as) => ({ kind: 'formula', ref: '', col: '', title: formula + (as || ''), formula, text: '', as: as || 'number' });
-  const b = GB.buildReport(t, GB.compute(t), { rows: 'upload', decimals: 2, columns: [c('GRADE', 'percent'), c('GRADE * 100'), c('GRADE * 100 + 0'), c('HW', 'percent'), c('GRADE'), c('round(GRADE * 100, 1)')] });
+  const b = GB.buildReport(t, GB.compute(t), { rows: 'upload', decimals: 2, columns: [c('GRADE', 'percent'), c('GRADE * 100'), c('100 * GRADE'), c('GRADE_WITH_BONUS', 'percent'), c('GRADE'), c('round(GRADE * 100, 1)')] });
   assert.deepStrictEqual(b.errors, []);
   assert.deepStrictEqual(b.rows[0].slice(0, 4), ['92.99', '92.99', '92.99', '92.99']);
   assert.strictEqual(b.rows[0][4], '0.93', 'a bare share is shown as the number it is');
   assert.strictEqual(b.rows[0][5], '93', 'rounding that the formula itself asks for is done');
   const b0 = GB.buildReport(t, GB.compute(t), { rows: 'upload', decimals: 0, columns: [c('GRADE', 'percent'), c('GRADE * 100')] });
   assert.deepStrictEqual(b0.rows, [['92', '92'], ['89', '89']], 'with no decimals 89.5 (B+) is not written as 90');
+});
+
+/* ---------- v1.7.3: what the third independent review of the custom rules found ---------- */
+test('custom rules: points added to a share, numbers inside if, and 1 standing for 100% are not guessed at', () => {
+  const names = GB.ruleNames(ruleState([]).scheme);
+  const bad = (src, want) => { try { GB.checkFormula(src, want || 'bool', names); return ''; } catch (e) { return e.message; } };
+  const refused = (list, re) => list.forEach(src => assert.ok(re.test(bad(src)), src + ' -> ' + (bad(src) || 'accepted')));
+  // points next to a share on the 0..1 scale: only a point worth a hundredth or less belongs there
+  refused(['GRADE + HANDOUTS / 10 >= 90%', 'GRADE + HANDOUTS * 0.1 >= 90%', 'GRADE + BONUS / 50 >= 90%', 'max(FINAL, HANDOUTS / 25) >= 80%', 'HW * 0.5 + FINAL * 0.5 + BONUS / 10 >= 90%'], /mixes two scales/);
+  assert.ok(/one point would count as 10 percentage points/.test(bad('GRADE + HANDOUTS / 10 >= 90%')), bad('GRADE + HANDOUTS / 10 >= 90%'));
+  // a number without its % sign inside if, max or min
+  refused(['GRADE >= if(HANDOUTS >= 20, 85, 90%)', 'GRADE >= max(85, 90%)', 'GRADE >= if(HANDOUTS >= 20, 85%, 90)', 'FINAL >= 50% + 10'], /next to a percentage/);
+  refused(['GRADE >= if(HANDOUTS >= 20, 85, 90)', 'GRADE >= 90 - if(HANDOUTS >= 20, 5, 0)'], /never compared with|does not go with/);
+  // 1 and above next to a bare share: 100%, or one point?
+  refused(['FINAL >= 1', 'HANDOUTS >= 20 and FINAL >= 1', 'FINAL > 1', 'FINAL = 1', 'FINAL >= 1.05', 'GRADE <= 2', 'max(HW, FINAL) >= 1', 'FINAL * 0.5 >= 1'], /where 1 means 100%/);
+  assert.ok(/Write 105%/.test(bad('FINAL >= 1.05')), bad('FINAL >= 1.05'));
+  // a share on the percent scale next to a plain fraction
+  refused(['GRADE * 100 >= 0.9', '(HW + FINAL) * 50 > 0.5'], /means 0\.[59] percent/);
+  // the two refusals the review found contradicting each other now agree: this is a share again
+  assert.strictEqual(bad('(HW * 100 + FINAL * 100) / 200 >= 90%'), '');
+  assert.ok(/Write 90%/.test(bad('(HW * 100 + FINAL * 100) / 200 >= 90')), bad('(HW * 100 + FINAL * 100) / 200 >= 90'));
+  // what an instructor may write
+  ['GRADE + BONUS / 100 >= 90%', 'GRADE + HANDOUTS / 1000 >= 90%', 'GRADE * 100 + HANDOUTS / 10 >= 90', 'GRADE * 100 + HANDOUTS * 2 >= 90', 'GRADE >= if(HANDOUTS >= 20, 85%, 90%)', 'GRADE >= if(HANDOUTS >= 20, 0.85, 90%)',
+    'GRADE * 100 >= if(HANDOUTS >= 20, 85, 90)', 'GRADE * 100 >= 90 * max(HW, FINAL)', 'HW * 100 >= FINAL * 95', 'HW * 0.98 + FINAL * 0.02 >= 60%', 'GRADE * 100 + FINAL * 2 >= 90', 'FINAL * 100 >= 1', 'GRADE * 100 > 0',
+    'FINAL >= 100%', 'FINAL < 100%', 'HW + FINAL >= 1', '1 - GRADE <= 10%', 'HW * FINAL >= 50%', 'GRADE * if(HANDOUTS >= 20, 1.05, 1) >= 90%', 'HANDOUTS / 25 >= FINAL', 'FINAL * 5 + HANDOUTS / 10 >= 3',
+    'GRADE * 100 >= BONUS + 60', 'HANDOUTS >= if(FINAL > 0, 20, 25)'].forEach(src => assert.strictEqual(bad(src), '', src));
+  // the rules from the review, on its seven students
+  const st7 = rules => {
+    const st = tiny([part('HW', 'hw', 50), part('FINAL', 'final', 50)], [['ID', 'hw', 'final'], ['1', '9', '9'], ['2', '8', '8'], ['3', '5', '5'], ['4', '7', '7'], ['5', '6', '6'], ['6', '10', '10'], ['7', '9', '10']],
+      CANVAS6.concat([['Seven, S', '7']]));
+    st.scheme.slots.push({ id: 's2', label: 'Handouts', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: null });
+    load(st, 's2', [['ID', 'pts'], ['1', '25'], ['2', '10'], ['3', '3'], ['4', '0'], ['5', '0'], ['6', '2'], ['7', '25']]);
+    st.scheme.bonus.items = [{ id: 'b1', key: 'HANDOUTS', name: 'Handouts', type: 'lookup', slot: 's2', cols: [], valueHeader: 'pts', distinctHeader: null, scale: 1 }];
+    st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: 'all', rules: rules.map((q, n) => Object.assign({ id: 'r' + (n + 1), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: true }, q)) });
+    st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }]; st.scheme.acks['eletter:final'] = true;
+    return st;
+  };
+  assert.deepStrictEqual(blocksOf(GB.compute(st7([{ when: 'GRADE + HANDOUTS / 10 >= 90%' }]))), ['crule-when:0']);
+  assert.deepStrictEqual(blocksOf(GB.compute(st7([{ when: 'GRADE >= if(HANDOUTS >= 20, 85, 90%)' }]))), ['crule-when:0']);
+  let r = GB.compute(st7([{ when: 'GRADE * 100 + HANDOUTS / 10 >= 90' }]));
+  assert.deepStrictEqual(blocksOf(r), []); assert.strictEqual(r.students[1].finalLetter, 'B-', 'the student at 80% with 10 handouts is not moved');
+  r = GB.compute(st7([{ when: 'GRADE >= if(HANDOUTS >= 20, 85%, 90%)' }]));
+  assert.strictEqual(r.students[0].letter, 'A-'); assert.strictEqual(r.students[0].finalLetter, 'A', 'the student at 90% with 25 handouts is moved');
+});
+
+test('custom rules: a small amount built from a share is asked about, and a guard before a division works', () => {
+  const amt = amount => GB.compute(ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount }]));
+  ['GRADE * 5%', 'GRADE * 0.05', '(1 - GRADE) * 0.2', 'FINAL * 2', 'FINAL * 100 / 100'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), ['crule-small:r1'], a); assert.strictEqual(r.ready, false, a); });
+  assert.ok(/0\.05 of a percentage point at most/.test(amt('GRADE * 5%').issues.find(i => i.key === 'crule-small:r1').title));
+  ['(90% - GRADE) * 1', '1 * FINAL', 'FINAL / 1'].forEach(a => assert.deepStrictEqual(blocksOf(amt(a)), ['crule-amount:0'], a + ': times one is still a bare share'));
+  ['GRADE * 100 * 5%', 'GRADE * 5', 'FINAL * 2.5', '(1 - GRADE) * 10'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
+  // a % number inside an if is still a fraction of a point
+  assert.deepStrictEqual(warnsOf(amt('if(FINAL > 50%, 2%, 1)')), ['crule-pct:r1']);
+  assert.deepStrictEqual(warnsOf(amt('if(FINAL > 50%, 2, 1)')), []);
+  // and / or stop as soon as the answer is known
+  const ev = (src, env) => GB.evalFormula(GB.parseFormula(src, { logic: true }), env);
+  assert.strictEqual(ev('A > 0 and B / A >= 2', { A: 0, B: 5 }), false); assert.strictEqual(ev('A = 0 or B / A >= 2', { A: 0, B: 5 }), true);
+  assert.strictEqual(ev('A > 0 and B / A >= 2', { A: 2, B: 5 }), true); assert.strictEqual(ev('A > 0 and B / A >= 2', { A: null, B: 5 }), null, 'an unknown left side stays unknown');
+  assert.throws(() => ev('B / A >= 2 and A > 0', { A: 0, B: 5 }), /division by zero/);
+  let r = GB.compute(ruleState([{ when: 'FINAL > 0 and HW / FINAL >= 110%', lowest: true }]));      // student 3 has 0 on the final
+  assert.deepStrictEqual(blocksOf(r), [], 'the guard keeps the division from ever running for that student');
+  r = GB.compute(ruleState([{ when: 'HW / FINAL >= 110% and FINAL > 0', lowest: true }]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-eval:0'], 'written the other way round it is still reported, not guessed');
+  // a rule and the letter agree for a grade a hair under a cutoff, whichever scale the rule is written on
+  const hair = when => {
+    const st = tiny([part('HW', 'hw', 100, 100)], [['ID', 'hw'], ['1', '92.99999995'], ['2', '92.9999999995'], ['3', '50']], CANVAS6.slice(0, 5));
+    st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: 'all', rules: [{ id: 'r1', name: '', when, then: 'atleast', steps: 1, amount: '', letter: 'A', lowest: null }] });
+    st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }]; st.scheme.acks['eletter:final'] = true;
+    const r = GB.compute(st); return r.students.slice(0, 2).map(x => x.letter + '>' + x.finalLetter);
+  };
+  assert.deepStrictEqual(hair('GRADE >= 93%'), ['A->A-', 'A>A']); assert.deepStrictEqual(hair('GRADE * 100 >= 93'), ['A->A-', 'A>A']);
+});
+
+test('custom export: only the grade itself follows the grade rounding; other formula columns are the number they work out to', () => {
+  const st = tiny([part('HW', 'hw', 50, 1000), part('FINAL', 'final', 50, 1000)], [['ID', 'hw', 'final'], ['1', '894', '926'], ['2', '500', '500']]);
+  st.scheme.rounding = { mode: 'round', decimals: 0 };
+  const c = (formula, as) => ({ kind: 'formula', ref: '', col: '', title: formula + (as || ''), formula, text: '', as: as || 'number' });
+  const cols = [{ kind: 'part', ref: 'FINAL', col: '', title: 'P', formula: '', text: '', as: 'number' }, c('FINAL * 100'), c('FINAL', 'percent'), c('FINAL * 100 / 4'), c('FINAL * 25'), c('(FINAL - HW) * 100'),
+    { kind: 'grade', ref: '', col: '', title: 'G', formula: '', text: '', as: 'number' }, c('GRADE * 100'), c('GRADE', 'percent')];
+  const b = GB.buildReport(st, GB.compute(st), { rows: 'upload', decimals: 2, columns: cols });
+  assert.deepStrictEqual(b.errors, []);
+  assert.deepStrictEqual(b.rows[0], ['92.6', '92.6', '92.6', '23.15', '23.15', '3.2', '91', '91', '91']);
+  assert.ok(b.typed[0].slice(0, 9).every(v => typeof v === 'number'), 'and they are numbers in the Excel file');
+  // the rule in words says so when the way of combining rules is not chosen
+  const sc = ruleState([{ when: 'HANDOUTS >= 20' }]).scheme; sc.bonus.rule.combine = '';
+  assert.ok(/not chosen yet/.test(GB.ruleText(sc.bonus.rule).join(' ')) || /not chosen yet/.test(String(GB.ruleText(sc.bonus.rule))));
+  // a formula is written back exactly as its numbers were typed
+  const text = src => GB.formulaText(GB.parseFormula(src, { logic: true }));
+  assert.strictEqual(text('A >= 33.333333333333% and B > 0.000000001'), 'A >= 33.333333333333% and B > 0.000000001');
 });
 
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');

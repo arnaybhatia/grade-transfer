@@ -361,7 +361,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.2';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.3';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -842,7 +842,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       const ch = s[i];
       if (/\s/.test(ch)) { i++; continue; }
       let m = /^(\d+\.?\d*|\.\d+)/.exec(s.slice(i));
-      if (m) { toks.push({ t: 'num', v: Number(m[1]) }); i += m[1].length; if (s[i] === '%') { toks[toks.length - 1].v /= 100; toks[toks.length - 1].pct = true; i++; } continue; }
+      if (m) { toks.push({ t: 'num', v: Number(m[1]), src: m[1] }); i += m[1].length; if (s[i] === '%') { toks[toks.length - 1].v /= 100; toks[toks.length - 1].pct = true; toks[toks.length - 1].src += '%'; i++; } continue; }
       m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i));
       if (m) {
         if (logic && LOGIC_WORDS[m[0].toLowerCase()] === 1) toks.push({ t: m[0].toLowerCase() }); else toks.push({ t: 'id', v: m[0] });
@@ -981,76 +981,99 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
    * The mistake of comparing a share with a plain number. Parts and the course grade are shares (50% = 0.5), bonus
    * sources are points. "FINAL > 50" can never hold and "HANDOUTS >= 20%" means a fifth of a point, so both are
    * reported. Every value is followed through arithmetic and functions as a share, points or a constant, with
-   * the most it can be when each share is at 100% (hi). A plain number more than twice that bound, next to it in
-   * a comparison, a sum or a function, is reported: avg(HW, FINAL) >= 65, (2 * HW + 3 * FINAL) / 5 >= 90,
-   * FINAL >= HW + 10. FINAL * 100 > 50 (converted to percent on purpose) is not, but FINAL * 100 > 50% is.
-   * Adding or comparing a bare share and bare points (GRADE + BONUS) is reported as well.
+   * the most it can be when each share is at 100% (hi). The rules, each with a way to write the same thing clearly:
+   *   - a plain number more than twice that bound next to a share, in a comparison, a sum, a function or an if:
+   *     avg(HW, FINAL) >= 65, (2 * HW + 3 * FINAL) / 5 >= 90, FINAL >= HW + 10, GRADE >= if(X, 85, 90%)
+   *   - a plain number of 1 or more compared with a share that cannot pass 1: FINAL >= 1 has to be written 100%
+   *   - a share multiplied up to the percent scale next to a % number or a plain fraction: FINAL * 100 > 50%
+   *   - a share on the percent scale next to one that is not: FINAL * 100 > HW
+   *   - points next to a % number: HANDOUTS >= 20%
+   *   - points added to a share on the 0..1 scale unless a point is worth a hundredth or less: GRADE + BONUS,
+   *     GRADE + HANDOUTS / 10 (GRADE + BONUS / 100 and GRADE * 100 + BONUS are fine)
    * kindOf(name) gives 'share' or 'points'. Returns a list of plain-language messages.
    * This check reads the formula only. The other half is in compute: a part of a rule that comes out the same
    * for every student is asked about, whatever its shape (crule-part).
    */
   function unitInfo(ast, kindOf) {
     const out = [];
+    const PCT = 20;          // a share whose bound has reached this is on the percent scale: it was multiplied by about 100
     const say = m => { if (out.indexOf(m) < 0) out.push(m); };
     const uniq = a => a.filter((v, i) => a.indexOf(v) === i);
     const listed = a => (a.length === 1 ? a[0] : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
+    const are = (names, one, many) => { const n = uniq(names); return listed(n) + (n.length === 1 ? one : many); };
     const plain = v => String(Math.round(v * 1e6) / 1e6);
     const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
     const flat = xs => [].concat.apply([], xs.map(a => a.names));
     const constVal = x => { try { const v = GB.evalFormula(x, dict()); return typeof v === 'number' && isFinite(v) ? v : null; } catch (e) { return null; } };
-    const OTHER = names => ({ kind: 'other', hi: Infinity, names: names || [] });
-    const BOOL = { kind: 'bool', hi: Infinity, names: [] };
-    const constInfo = (x, unit) => ({ kind: 'const', val: constVal(x), unit, names: [] });
-    const unitOf = cs => (cs.every(c => c.unit === cs[0].unit) ? cs[0].unit : 'any');
-    const mix = (sh, pt, how) => {
-      const a = uniq(sh.names), b = uniq(pt.names);
-      say(listed(a) + (a.length === 1 ? ' is a share' : ' are shares') + ' (100% is 1) and ' + listed(b) + (b.length === 1 ? ' is' : ' are') +
-        ' a number of points, so ' + how + ' them mixes two scales. Multiply the share by 100 to work in percent, for example ' + a[0] + ' * 100');
-    };
-    // A share (or something built from shares) next to a plain number that is far too large for it.
+    const OTHER = names => ({ kind: 'other', names: names || [] });
+    const BOOL = { kind: 'bool', names: [] };
+    // A constant: 'pct' when it is written with a % sign (a share), 'plain' otherwise. val is its value when it can be
+    // worked out, max the most it can be in size when it cannot (if(HANDOUTS >= 20, 85, 90) is 90 at most).
+    const mag = c => (c.val != null ? Math.abs(c.val) : c.max);
+    const shown = c => (c.val != null ? c.val : c.max);
+
     const sharePlain = (v, vNode, k, cmp) => {
       const n = uniq(v.names);
       if (v.hi > 2 + 1e-9) return say(listed(n) + ' can be at most about ' + plain(v.hi) + ' here (with every share at 100%), which is far from ' + plain(k) + '. Check the number');
       if (cmp && vNode && vNode.t === 'var') return say(n[0] + ' is a share from 0% to 100%, so it is never compared with ' + plain(k) + '. Write ' + plain(k) + '% if you mean ' + plain(k) + ' percent');
-      return say(listed(n) + (n.length === 1 ? ' is a share' : ' are shares') + ' from 0% to 100% (100% is 1), so ' +
+      return say(are(n, ' is a share', ' are shares') + ' from 0% to 100% (100% is 1), so ' +
         (cmp ? 'this side is never compared with ' + plain(k) : 'the plain number ' + plain(k) + ' does not go with ' + (n.length === 1 ? 'it' : 'them')) + '. Write ' + plain(k) + '% if you mean ' + plain(k) + ' percent');
     };
-    const pcPct = (v, k) => say(listed(uniq(v.names)) + (uniq(v.names).length === 1 ? ' is' : ' are') + ' multiplied by 100 here, so the value is already in percent. Write ' + plain(k * 100) + ' without the % sign');
+    const shareOne = (v, k) => say(are(v.names, ' is a share', ' are shares') + ', where 1 means 100%. Write ' + plain(k * 100) + '% to say that, so the number cannot be read as ' + plain(k) + ' points or ' + plain(k) + ' percent');
+    const pcPct = (v, k) => say(are(v.names, ' is', ' are') + ' multiplied up to the percent scale here, so the value is already in percent. Write ' + plain(k * 100) + ' without the % sign');
+    const pcSmall = (v, k) => say(are(v.names, ' is', ' are') + ' multiplied up to the percent scale here, so ' + plain(k) + ' means ' + plain(k) + ' percent. Write ' + plain(k * 100) + ' if you mean ' + plain(k * 100) + ' percent');
     const pointsPct = (v, cNode) => {
-      const n = uniq(v.names), lit = cNode && (cNode.t === 'num' ? cNode : cNode.t === 'neg' && cNode.a.t === 'num' ? cNode.a : null);
-      say(listed(n) + (n.length === 1 ? ' is' : ' are') + ' a number of points, not a percentage. Write ' + (lit ? GB.fmt(lit.v * 100, 6) : 'the number') + ' without the % sign');
+      const lit = cNode && (cNode.t === 'num' ? cNode : cNode.t === 'neg' && cNode.a.t === 'num' ? cNode.a : null);
+      say(are(v.names, ' is', ' are') + ' a number of points, not a percentage. Write ' + (lit ? GB.fmt(lit.v * 100, 6) : 'the number') + ' without the % sign');
     };
-    const twoScales = names => say('One side has ' + listed(uniq(names)) + ' multiplied by 100 (in percent) and the other side has a share that is not. Put both on the same scale');
+    const twoScales = (big, small) => say(are(big.names, ' is', ' are') + ' multiplied up to the percent scale here and ' + are(small.names, ' is still a share', ' are still shares') +
+      ' (100% is 1). Put both on the same scale, for example ' + small.names[0] + ' * 100');
+    const mix = (sh, pt, how) => say(are(sh.names, ' is a share', ' are shares') + ' (100% is 1) and ' + are(pt.names, ' is', ' are') + ' a number of points, so ' + how + ' them mixes two scales' +
+      (pt.scaled && isFinite(pt.g) ? ' (one point would count as ' + plain(pt.g * 100) + ' percentage points)' : '') + '. Multiply the share by 100 to work in percent, for example ' + uniq(sh.names)[0] + ' * 100');
+    const constMix = k => say('The plain number ' + plain(k) + ' is next to a percentage. Write ' + plain(k) + '% if you mean ' + plain(k) + ' percent');
+
+    // A share (or something built from shares) next to a constant, in a comparison (cmp) or in a sum, a largest, an if.
+    const shareConst = (v, vNode, c, cmp) => {
+      const k = mag(c);
+      if (!isFinite(k) || !isFinite(v.hi)) return;
+      if (c.unit === 'pct') { if (v.hi >= PCT) pcPct(v, shown(c)); return; }
+      if (k > 2 * v.hi + 1e-9) sharePlain(v, vNode, shown(c), cmp);
+      else if (cmp && v.hi <= 1 + 1e-9 && k >= 1 - 1e-9) shareOne(v, shown(c));          // FINAL >= 1: 100%, or one point?
+      else if (cmp && v.hi >= PCT && k > 1e-9 && k < 1 - 1e-9) pcSmall(v, shown(c));      // GRADE * 100 >= 0.9
+    };
     // Several values that end up on one scale: a sum (agg 'sum') or a largest, smallest, average or choice (agg 'max').
     const join = (x, xs, agg, how) => {
       const cs = xs.filter(a => a.kind === 'const'), vs = xs.filter(a => a.kind !== 'const'), names = flat(xs);
-      if (!vs.length) return constInfo(x, unitOf(cs));
-      if (vs.some(a => a.kind !== 'share' && a.kind !== 'points')) return OTHER(names);
-      const sh = vs.filter(a => a.kind === 'share'), pt = vs.filter(a => a.kind === 'points');
       const total = list => list.reduce((t, h) => (agg === 'sum' ? t + h : Math.max(t, h)), 0);
+      if (vs.some(a => a.kind !== 'share' && a.kind !== 'points')) return OTHER(names);
+      const pcts = cs.filter(c => c.unit === 'pct');
+      if (!vs.length) {
+        // constants only, as in if(test, 85, 90%): a plain number far above the percentages next to it lost its % sign
+        const lim = 2 * Math.max(1, total(pcts.map(mag)));
+        if (pcts.length) cs.forEach(c => { if (c.unit === 'plain' && isFinite(mag(c)) && mag(c) > lim + 1e-9) constMix(shown(c)); });
+        return { kind: 'const', unit: pcts.length ? 'pct' : 'plain', val: constVal(x), max: total(cs.map(mag)), names: [] };
+      }
+      const sh = vs.filter(a => a.kind === 'share'), pt = vs.filter(a => a.kind === 'points');
       if (!sh.length) {
         const p1 = pt.find(a => !a.scaled);
-        if (p1 && cs.some(c => c.unit === 'pct')) pointsPct(p1, null);
-        return { kind: 'points', hi: Infinity, names, scaled: pt.some(a => a.scaled) };
+        if (p1 && pcts.length) pointsPct(p1, null);
+        return { kind: 'points', g: Math.max.apply(null, pt.map(a => a.g)), names, scaled: pt.some(a => a.scaled) };
       }
-      const hiSh = total(sh.map(a => a.hi)), pc = sh.some(a => a.pc), all = { names: flat(sh), hi: hiSh };
-      if (pc && sh.some(a => !a.pc)) twoScales(flat(sh.filter(a => a.pc)));
-      if (pt.length) { const s1 = sh.find(a => !a.scaled), p1 = pt.find(a => !a.scaled); if (s1 && p1) mix(s1, p1, how); }
-      cs.forEach(c => {
-        if (c.val == null) return;
-        if (c.unit === 'plain' && Math.abs(c.val) > 2 * hiSh + 1e-9) sharePlain(all, null, c.val, false);
-        if (c.unit === 'pct' && pc) pcPct(all, c.val);
-      });
-      const hiC = total(cs.map(c => (c.val == null ? Infinity : Math.abs(c.val))));
-      // Scaled points next to a share (GRADE + BONUS / 100): bonus is taken to at most double it.
-      return { kind: 'share', hi: (agg === 'sum' ? hiSh + hiC : Math.max(hiSh, hiC)) * (pt.length ? 2 : 1), names, scaled: pt.length > 0 || vs.some(a => a.scaled), pc };
+      const hiSh = total(sh.map(a => a.hi)), all = { names: flat(sh), hi: hiSh };
+      const big = sh.find(a => isFinite(a.hi) && a.hi >= PCT), small = sh.find(a => !a.scaled);
+      if (big && small) twoScales(big, small);
+      // Points next to a share that is still on the 0..1 scale: only a point worth a hundredth or less (BONUS / 100) fits there.
+      if (hiSh <= 2 + 1e-9) pt.forEach(q => { if (!(q.g <= 0.01 + 1e-12)) mix(all, q, how); });
+      cs.forEach(c => shareConst(all, null, c, false));
+      const hiC = total(cs.map(mag));
+      return { kind: 'share', hi: (agg === 'sum' ? hiSh + hiC : Math.max(hiSh, hiC)) * (pt.length ? 2 : 1), names, scaled: pt.length > 0 || sh.some(a => a.scaled) };
     };
     const info = x => {
       switch (x.t) {
-        case 'num': return { kind: 'const', val: x.v, unit: x.pct ? 'pct' : 'plain', names: [] };
+        case 'num': return { kind: 'const', unit: x.pct ? 'pct' : 'plain', val: x.v, max: Math.abs(x.v), names: [] };
         case 'var': {
           const k = kindOf(x.name);
-          return k === 'share' ? { kind: 'share', hi: 1, names: [x.name], scaled: false, pc: false } : k === 'points' ? { kind: 'points', hi: Infinity, names: [x.name], scaled: false } : OTHER([x.name]);
+          return k === 'share' ? { kind: 'share', hi: 1, names: [x.name], scaled: false } : k === 'points' ? { kind: 'points', g: 1, names: [x.name], scaled: false } : OTHER([x.name]);
         }
         case 'neg': { const a = info(x.a); return a.kind === 'const' ? Object.assign({}, a, { val: a.val == null ? null : -a.val }) : a; }
         case 'and': case 'or': info(x.a); info(x.b); return BOOL;
@@ -1058,38 +1081,45 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
         case 'cmp': {
           const a = info(x.a), b = info(x.b);
           [[a, x.a, b, x.b], [b, x.b, a, x.a]].forEach(q => {
-            const v = q[0], vNode = q[1], c = q[2], cNode = q[3];
+            const v = q[0], c = q[2];
             if (c.kind !== 'const') return;
-            if (v.kind === 'share' && c.val != null) {
-              if (c.unit === 'plain' && Math.abs(c.val) > 2 * v.hi + 1e-9) sharePlain(v, vNode, c.val, true);
-              if (c.unit === 'pct' && v.pc) pcPct(v, c.val);
-            }
-            if (v.kind === 'points' && !v.scaled && c.unit === 'pct') pointsPct(v, cNode);
+            if (v.kind === 'share') shareConst(v, q[1], c, true);
+            if (v.kind === 'points' && !v.scaled && c.unit === 'pct') pointsPct(v, q[3]);
           });
-          if (a.kind === 'share' && !a.scaled && b.kind === 'points' && !b.scaled) mix(a, b, 'comparing');
-          if (b.kind === 'share' && !b.scaled && a.kind === 'points' && !a.scaled) mix(b, a, 'comparing');
-          if (a.kind === 'share' && b.kind === 'share' && !!a.pc !== !!b.pc) twoScales((a.pc ? a : b).names);
+          const sp = (sh, pt) => { if (sh.kind === 'share' && pt.kind === 'points' && sh.hi <= 2 + 1e-9 && !pt.scaled) mix(sh, pt, 'comparing'); };
+          sp(a, b); sp(b, a);
+          const ss = (big, small) => { if (big.kind === 'share' && small.kind === 'share' && isFinite(big.hi) && big.hi >= PCT && !small.scaled) twoScales(big, small); };
+          ss(a, b); ss(b, a);
           return BOOL;
         }
         case 'bin': {
           const a = info(x.a), b = info(x.b);
           if (x.op === '+' || x.op === '-') return join(x, [a, b], 'sum', 'adding');
-          const names = a.names.concat(b.names);
-          if (a.kind === 'const' && b.kind === 'const') return constInfo(x, a.unit === 'plain' && b.unit === 'plain' ? 'plain' : 'any');
-          const times = x.op === '*', c = b.kind === 'const' ? b : times && a.kind === 'const' ? a : null, v = c === b ? a : b;
-          if (!c || c.val == null || near(c.val, 0) || (v.kind !== 'share' && v.kind !== 'points')) return OTHER(names);
-          const k = times ? Math.abs(c.val) : 1 / Math.abs(c.val);
-          if (v.kind === 'points') return { kind: 'points', hi: Infinity, names, scaled: true };
-          return { kind: 'share', hi: v.hi * k, names, scaled: true, pc: near(k, 100) ? true : v.pc && near(k, 0.01) ? false : v.pc };
+          const names = a.names.concat(b.names), times = x.op === '*';
+          if (a.kind === 'const' && b.kind === 'const') {
+            const val = constVal(x), ap = a.unit === 'pct', bp = b.unit === 'pct';
+            const unit = times ? (ap && bp ? 'pct' : ap || bp ? (near(mag(ap ? b : a), 100) ? 'plain' : 'pct') : 'plain') : (ap && !bp ? (near(mag(b), 0.01) ? 'plain' : 'pct') : 'plain');
+            return { kind: 'const', unit, val, max: val != null ? Math.abs(val) : times ? a.max * b.max : Infinity, names: [] };
+          }
+          if (times && a.kind === 'share' && b.kind === 'share') return { kind: 'share', hi: a.hi * b.hi, names, scaled: true };
+          const c = b.kind === 'const' ? b : times && a.kind === 'const' ? a : null, v = c === b ? a : b;
+          if (!c || (v.kind !== 'share' && v.kind !== 'points')) return OTHER(names);
+          let k;
+          if (times) k = mag(c);
+          else { if (c.val == null || near(c.val, 0)) return OTHER(names); k = 1 / Math.abs(c.val); }
+          if (!isFinite(k) || !(k > 0)) return OTHER(names);
+          const same = near(k, 1);                 // times 1 changes nothing: (90% - GRADE) * 1 is still a bare share
+          if (v.kind === 'points') return { kind: 'points', g: v.g * k, names, scaled: v.scaled || !same };
+          return { kind: 'share', hi: v.hi * k, names, scaled: v.scaled || !same };
         }
         case 'call': {
           const xs = (x.args || []).map(info);
           if (!xs.length) return OTHER([]);
           if (x.fn === 'if') return xs.length === 3 ? join(x, [xs[1], xs[2]], 'max', 'choosing between') : OTHER(flat(xs));
           if (x.fn === 'abs' || x.fn === 'round' || x.fn === 'floor' || x.fn === 'ceil') {
-            const a = xs[0];
-            if (a.kind === 'const') return constInfo(x, a.unit);
-            if (a.kind === 'share') return Object.assign({}, a, { hi: x.fn === 'abs' ? a.hi : Math.max(a.hi, Math.ceil(a.hi - 1e-9)) });
+            const a = xs[0], up = h => (x.fn === 'abs' ? h : Math.max(h, Math.ceil(h - 1e-9)));
+            if (a.kind === 'const') { const val = constVal(x); return Object.assign({}, a, { val, max: val != null ? Math.abs(val) : up(a.max) }); }
+            if (a.kind === 'share') return Object.assign({}, a, { hi: up(a.hi) });
             return a.kind === 'points' ? a : OTHER(a.names);
           }
           return join(x, xs, x.fn === 'sum' ? 'sum' : 'max', x.fn === 'sum' ? 'adding' : 'putting');      // max, min, avg, average, mean
@@ -1107,7 +1137,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
     const P = { or: 1, and: 2, not: 3, cmp: 4, add: 5, mul: 6, neg: 7, atom: 8 };
     const go = x => {
       switch (x.t) {
-        case 'num': return [x.pct ? String(Math.round(x.v * 1e11) / 1e9) + '%' : String(x.v), P.atom];
+        case 'num': return [typeof x.src === 'string' ? x.src : x.pct ? String(Math.round(x.v * 1e11) / 1e9) + '%' : String(x.v), P.atom];
         case 'var': return [x.name, P.atom];
         case 'call': return [x.fn + '(' + x.args.map(a => go(a)[0]).join(', ') + ')', P.atom];
         case 'neg': return ['-' + wrap(x.a, P.neg), P.neg];
@@ -1156,19 +1186,26 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       case 'cmp': {
         const a = GB.evalFormula(ast.a, env), b = GB.evalFormula(ast.b, env);
         if (a == null || b == null) return null;
+        // Letters allow 1e-9 on a percentage. Relative to the size of the numbers, that is the same allowance for a
+        // grade written as a share (93%) and as a percentage (93), so a rule and the letter agree at a cutoff.
+        const tol = 1e-11 * Math.max(1, Math.abs(a), Math.abs(b));
         switch (ast.op) {
-          case '>': return a > b + EPS;
-          case '>=': return a + EPS >= b;
-          case '<': return a + EPS < b;
-          case '<=': return a <= b + EPS;
-          case '=': return Math.abs(a - b) <= EPS;
-          default: return Math.abs(a - b) > EPS;
+          case '>': return a > b + tol;
+          case '>=': return a + tol >= b;
+          case '<': return a + tol < b;
+          case '<=': return a <= b + tol;
+          case '=': return Math.abs(a - b) <= tol;
+          default: return Math.abs(a - b) > tol;
         }
       }
       case 'and': case 'or': {
-        const a = GB.evalFormula(ast.a, env), b = GB.evalFormula(ast.b, env);
-        if (a == null || b == null) return null;
-        return ast.t === 'and' ? a && b : a || b;
+        // The right side is only worked out when the left side leaves the answer open, so a guard works:
+        // HW > 0 and FINAL / HW >= 1.1 does not divide by zero. An unknown left side stays unknown.
+        const a = GB.evalFormula(ast.a, env);
+        if (a == null) return null;
+        if (a === (ast.t === 'or')) return a;
+        const b = GB.evalFormula(ast.b, env);
+        return b == null ? null : !!b;
       }
       case 'not': { const a = GB.evalFormula(ast.a, env); return a == null ? null : !a; }
       case 'bin': {
@@ -1284,7 +1321,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       (q.then === 'up' ? 'the letter moves up ' + q.steps + ' step(s)' + (q.lowest === false ? ', except the lowest letter' : '')
         : q.then === 'points' ? 'add ' + String(q.amount || '').trim() + ' percentage points'
           : q.then === 'atleast' ? 'the letter is at least ' + q.letter : q.then === 'atmost' ? 'the letter is at most ' + q.letter : 'nothing is set'));
-    lines.push(rule.combine === 'first' ? 'Only the first rule that fits a student counts.' : 'Every rule that fits a student counts.');
+    lines.push(rule.combine === 'first' ? 'Only the first rule that fits a student counts.' : rule.combine === 'all' ? 'Every rule that fits a student counts.' : 'What happens when several rules fit a student is not chosen yet.');
     return lines;
   };
 
@@ -1774,12 +1811,15 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
           try {
             const got = GB.checkFormula(q.amount, 'num', names);
             info.amount = got;
-            const sc0 = got.scale;
+            const sc0 = got.scale, typed = String(q.amount).trim();
             // A share on its own (FINAL, 90% - GRADE) is at most about one percentage point: the * 100 is missing.
             if (sc0.kind === 'share' && !sc0.scaled) fail('crule-amount', 'What "' + label + '" adds is a share, not a number of percentage points',
-              'The amount is in percentage points of the course grade. ' + String(q.amount).trim() + ' is a share (100% is 1), so it would add about one point at most. Multiply it by 100: (' + String(q.amount).trim() + ') * 100. If a fraction of a point really is what you mean, write (' + String(q.amount).trim() + ') * 1');
-            // "2%" on its own is 0.02 of a percentage point: almost certainly meant as 2
-            else if (sc0.kind === 'const' && sc0.unit === 'pct' && sc0.val != null) add('warn', 'bonus', 'crule-pct:' + q.id, '"' + label + '" adds ' + String(q.amount).trim() + ', which is ' + GB.fmt(sc0.val, 6) + ' of a percentage point',
+              'The amount is in percentage points of the course grade. ' + typed + ' is a share (100% is 1), so it would add about one point at most. Multiply it by 100: (' + typed + ') * 100');
+            // A share times a small number (GRADE * 5%, FINAL * 2): possible, and also what a forgotten * 100 looks like.
+            else if (sc0.kind === 'share' && isFinite(sc0.hi) && sc0.hi <= 2 + 1e-9) add('warn', 'bonus', 'crule-small:' + q.id, '"' + label + '" can add ' + GB.fmt(sc0.hi, 4) + ' of a percentage point at most',
+              'The amount ' + typed + ' is built from a share (100% is 1), so it stays that small for every student. If you meant percent of the grade, multiply by 100. Confirm if this small amount is what you mean.', Object.assign({ sig: [typed] }, where));
+            // "2%" is 0.02 of a percentage point: almost certainly meant as 2
+            else if (sc0.kind === 'const' && sc0.unit === 'pct') add('warn', 'bonus', 'crule-pct:' + q.id, '"' + label + '" adds ' + typed + (sc0.val != null ? ', which is ' + GB.fmt(sc0.val, 6) + ' of a percentage point' : ', and a number written with % is a fraction of a percentage point'),
               'The amount is already in percentage points: write 2 to add two points to the course grade. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount)] }, where));
           } catch (e) { fail('crule-amount', 'How many percentage points "' + label + '" adds cannot be used', e.message + '.'); }
         } else if (q.then === 'atleast' || q.then === 'atmost') {
@@ -2105,6 +2145,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       'Should the bonus lift a ' + scale[lowest].letter + ' to ' + scale[Math.max(0, lowest - (Number(rule.steps) || 1))].letter + '? Answer yes or no.', { question: 'bump-lowest' });
     /* ---- custom rules: what the class as a whole says about each one ---- */
     out.ruleStats = ruleStats.map(x => ({ fits: x.fits.length, used: x.used.length, unknown: x.unknown }));
+    out.ruleWho = ruleStats.map(x => x.fits.slice());        // who each rule fits, for the page's "Show who"
     if (custom && bonusOk && customOk) {
       const judgeable = active.filter(s => !s.isTest).length;
       const all = judgeable > 0 && ruleJudged === judgeable;        // every student's rules could be decided
@@ -2635,9 +2676,12 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
             const v = run(prep[n].f.ast, prep[n].f.vars, env, 'The formula of "' + prep[n].title + '"', r);
             if (v == null) return txt('');
             if (typeof v === 'boolean') return txt(v ? 'yes' : 'no');
-            const scl = prep[n].f.scale;
-            if (c.as === 'percent') return pctCell(v * 100);
-            return scl && scl.kind === 'share' && scl.pc ? pctCell(v) : numCell(v);
+            // The course grade itself, written as a formula, follows the same rule as the grade column (never rounded up
+            // across a letter cutoff). Every other formula is the number it works out to.
+            const f = prep[n].f.ast, isGrade = a => a.t === 'var' && (a.name === 'GRADE' || a.name === 'GRADE_WITH_BONUS'), is100 = a => a.t === 'num' && !a.pct && a.v === 100;
+            if (c.as === 'percent' && isGrade(f)) return pctCell(v * 100);
+            if (c.as !== 'percent' && f.t === 'bin' && f.op === '*' && ((isGrade(f.a) && is100(f.b)) || (is100(f.a) && isGrade(f.b)))) return pctCell(v);
+            return numCell(c.as === 'percent' ? v * 100 : v);
           }
         }
       });
@@ -3724,7 +3768,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       '<div class="sentence mt">Then <select data-change="ruleThen" data-n="' + n + '" class="' + (q.then ? '' : 'bad') + '">' + opt('', 'Choose…', q.then) + opt('up', 'move the letter up', q.then) +
       opt('points', 'add to the course grade', q.then) + opt('atleast', 'make the letter at least', q.then) + opt('atmost', 'make the letter at most', q.then) + '</select> ' + then + '</div>';
     if (stat && S.res.stats && S.res.stats.graded && !mine.some(x => x.level === 'block'))
-      h += '<p class="small muted">Fits ' + stat.fits + ' of ' + S.res.stats.graded + ' students' + (stat.used !== stat.fits ? ', used for ' + stat.used : '') + (stat.unknown ? '. Not known yet for ' + stat.unknown : '') + '.</p>';
+      h += '<p class="small muted">Fits ' + stat.fits + ' of ' + S.res.stats.graded + ' students' + (stat.used !== stat.fits ? ', used for ' + stat.used : '') + (stat.unknown ? '. Not known yet for ' + stat.unknown : '') + '. ' + (stat.fits ? btn('Show who', 'ruleWho', { n }, 'sm') : '') + '</p>';
     return h + mine.sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') + '</div>';
   }
 
@@ -4239,7 +4283,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
-  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part'];
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part', 'crule-small'];
   const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
   /** A column title that no other column of the export has yet. */
   const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
@@ -4393,6 +4437,12 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       const name = (String(rep.name || 'export').trim().replace(/[^A-Za-z0-9 _-]+/g, '').replace(/\s+/g, '_').slice(0, 40) || 'export') + '_' + (S.res.ready ? '' : 'NOT_FINAL_') + today();
       if (d.as === 'xlsx') download(name + '.xlsx', GB.buildXlsx(GB.reportSheets(built)), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       else download(name + '.csv', GB.reportCSV(built));
+    },
+    ruleWho: d => {
+      const n = Number(d.n), who = S.res.ruleWho && S.res.ruleWho[n], q = S.scheme.bonus.rule.rules[n];
+      if (!who || !q) return;
+      dialog('Who "' + (q.name || 'Rule ' + (n + 1)) + '" fits', '<p class="muted">' + esc(String(q.when).trim()) + '</p><ul>' + who.map(i => { const r = S.res.students[i], st = S.roster.students[i];
+        return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') + '</span></li>'; }).join('') + '</ul>');
     },
     showStudents: d => {
       const is = S.res.issues.find(x => x.key === d.key);

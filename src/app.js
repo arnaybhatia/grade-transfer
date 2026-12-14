@@ -752,7 +752,7 @@
       '<div class="sentence mt">Then <select data-change="ruleThen" data-n="' + n + '" class="' + (q.then ? '' : 'bad') + '">' + opt('', 'Choose…', q.then) + opt('up', 'move the letter up', q.then) +
       opt('points', 'add to the course grade', q.then) + opt('atleast', 'make the letter at least', q.then) + opt('atmost', 'make the letter at most', q.then) + '</select> ' + then + '</div>';
     if (stat && S.res.stats && S.res.stats.graded && !mine.some(x => x.level === 'block'))
-      h += '<p class="small muted">Fits ' + stat.fits + ' of ' + S.res.stats.graded + ' students' + (stat.used !== stat.fits ? ', used for ' + stat.used : '') + (stat.unknown ? '. Not known yet for ' + stat.unknown : '') + '.</p>';
+      h += '<p class="small muted">Fits ' + stat.fits + ' of ' + S.res.stats.graded + ' students' + (stat.used !== stat.fits ? ', used for ' + stat.used : '') + (stat.unknown ? '. Not known yet for ' + stat.unknown : '') + '. ' + (stat.fits ? btn('Show who', 'ruleWho', { n }, 'sm') : '') + '</p>';
     return h + mine.sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') + '</div>';
   }
 
@@ -1267,7 +1267,7 @@
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
-  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part'];
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part', 'crule-small'];
   const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
   /** A column title that no other column of the export has yet. */
   const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
@@ -1421,6 +1421,12 @@
       const name = (String(rep.name || 'export').trim().replace(/[^A-Za-z0-9 _-]+/g, '').replace(/\s+/g, '_').slice(0, 40) || 'export') + '_' + (S.res.ready ? '' : 'NOT_FINAL_') + today();
       if (d.as === 'xlsx') download(name + '.xlsx', GB.buildXlsx(GB.reportSheets(built)), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       else download(name + '.csv', GB.reportCSV(built));
+    },
+    ruleWho: d => {
+      const n = Number(d.n), who = S.res.ruleWho && S.res.ruleWho[n], q = S.scheme.bonus.rule.rules[n];
+      if (!who || !q) return;
+      dialog('Who "' + (q.name || 'Rule ' + (n + 1)) + '" fits', '<p class="muted">' + esc(String(q.when).trim()) + '</p><ul>' + who.map(i => { const r = S.res.students[i], st = S.roster.students[i];
+        return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') + '</span></li>'; }).join('') + '</ul>');
     },
     showStudents: d => {
       const is = S.res.issues.find(x => x.key === d.key);

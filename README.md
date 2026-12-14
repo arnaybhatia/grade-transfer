@@ -135,7 +135,15 @@ When the two built-in bonus rules are not enough, choose **Custom rules** on the
 
 **Names.** Every part of the grade goes by its short name (`HW`, `FINAL`, ...) and every bonus source by the short name you give it in its box (`HANDOUTS`). `GRADE` is the course grade before bonus and `BONUS` is the bonus total. The page lists them all next to the rules. Capital letters matter.
 
-**Shares and points.** A part and `GRADE` are shares, so half is written `50%` (or `0.5`). Bonus names are points, written as plain numbers. Mixing them up is the easiest mistake to make, so the page refuses a rule that puts a share next to a plain number far too large for it (`FINAL > 50` can never be true: write `FINAL > 50%`), also when the share is inside a function, a weighted sum or an addition (`average(HW, FINAL) >= 65`, `(2 * HW + 3 * FINAL) / 5 >= 90`, `FINAL >= HW + 10`), or points next to a percentage (`HANDOUTS >= 20%`), or that adds or compares a share and points directly (`GRADE + BONUS`: write `GRADE * 100 + BONUS` to work in percent, and then compare with `90`, not `90%`). A plain number up to 2 is read as a share, so `FINAL >= 1.05` means 105%. `GRADE` is the grade the letters are decided on: with rounding switched on it is the rounded percentage, so `GRADE >= 89.5%` agrees with the number shown.
+**Shares and points.** A part and `GRADE` are shares, so half is written `50%` (or `0.5`). Bonus names are points, written as plain numbers. `GRADE` is the grade the letters are decided on: with rounding switched on it is the rounded percentage, so `GRADE >= 89.5%` agrees with the number shown. Mixing the two scales up is the easiest mistake to make, so the page refuses a rule where a number could be read two ways, and says how to write it instead:
+
+- a plain number far too large for the share next to it: `FINAL > 50` (write `50%`), also inside a function, a weighted sum, an addition or an `if`: `average(HW, FINAL) >= 65`, `(2 * HW + 3 * FINAL) / 5 >= 90`, `FINAL >= HW + 10`, `GRADE >= if(HANDOUTS >= 20, 85, 90%)`
+- `1` or more compared with a share: `FINAL >= 1` could mean full marks or one point, so write `100%` (and `105%` for extra credit)
+- points next to a percentage: `HANDOUTS >= 20%`
+- points added to a share: `GRADE + BONUS`, `GRADE + HANDOUTS / 10`. Work in percent instead: `GRADE * 100 + BONUS >= 90`. (A point worth a hundredth or less, as in `GRADE + BONUS / 100 >= 90%`, is accepted.)
+- a share multiplied up to percent next to a `%` number, a plain fraction, or a share that was not multiplied: `FINAL * 100 > 50%`, `GRADE * 100 >= 0.9`, `FINAL * 100 > HW`
+
+`and` and `or` stop as soon as the answer is known, so a guard can come first: `HW > 0 and FINAL / HW >= 110%`.
 
 **What you can write.** Compare with `>` `>=` `<` `<=` `=` `!=`; join tests with `and`, `or`, `not` and brackets; use `+ - * /`, `max`, `min`, `avg`, `sum`, `abs`, `round`, `floor`, `ceil` and `if(test, then, otherwise)`.
 
@@ -148,11 +156,11 @@ When the two built-in bonus rules are not enough, choose **Custom rules** on the
 - a student with the lowest letter fits a rule that moves the letter up: yes or no, per rule
 - a rule fits every student, fits no student, or can never take effect because a rule above it always applies first
 - one test inside a rule comes out the same for every student (`FINAL > 0` when everybody sat the final, but also `GRADE + 5 >= 90%`, which is always true): a part like that does nothing in this class, and it is what a wrong number looks like, so the page shows which part and asks
-- an amount is a share on its own (`90% - GRADE` is at most a fraction of one point: write `(90% - GRADE) * 100`), comes out negative, so the rule would lower grades, is written like `2%` (a fiftieth of a percentage point), or adds more than 10 percentage points to a student (an amount of `BONUS` adds a whole point of grade per bonus point)
+- an amount is a share on its own (`90% - GRADE` is at most a fraction of one point: write `(90% - GRADE) * 100`; refused), is a share times a small number so that it can never add more than about two points (`GRADE * 5%`), comes out negative, so the rule would lower grades, is written like `2%` (a fiftieth of a percentage point), or adds more than 10 percentage points to a student (an amount of `BONUS` adds a whole point of grade per bonus point)
 - a student fits an "at least" rule and an "at most" rule that disagree
 - a rule divides by zero for some student
 
-Every confirmation is tied to the rule as written, to how the grade and the bonus are built, and to the class it was given for: change the rule, a part, a weight, a bonus source, or a file, and it is asked again. The Review step shows, for each student, which rules were used, and the results files say so in the Notes column.
+Every confirmation is tied to the rule as written, to how the grade and the bonus are built, and to the class it was given for: change the rule, a part, a weight, a bonus source, or a file, and it is asked again. Each rule shows how many students it fits, with a **Show who** list of their names and letters before and after. The Review step shows, for each student, which rules were used, and the results files say so in the Notes column.
 
 ## Saving: three different things
 
@@ -239,7 +247,7 @@ Under the standard copy on the last step, **Build an export** lets you decide ex
 - **Order:** the class list's order, or sorted by any column. Numbers sort as numbers and empty cells go last.
 - Download as Excel or CSV. You can keep several exports; they are saved with your setup (which still holds no student data), so they are there again next term.
 
-An export is never written with holes it cannot explain: if a column has no title, two columns share a title, a formula cannot be read, or a part it shows no longer exists, the page says which column and the download stays off until it is fixed. A value that is simply not known yet (a file that is not done) is left empty, and the file name says `NOT_FINAL` while questions are open. The course grade columns, and a formula column that shows a grade in percent, follow the same rounding rule as the Canvas file, and text that a spreadsheet would run as a formula is written as plain text.
+An export is never written with holes it cannot explain: if a column has no title, two columns share a title, a formula cannot be read, or a part it shows no longer exists, the page says which column and the download stays off until it is fixed. A value that is simply not known yet (a file that is not done) is left empty, and the file name says `NOT_FINAL` while questions are open. The course grade columns, and a formula column that is the grade itself (`GRADE` shown as a percentage, or `GRADE * 100`), follow the same rounding rule as the Canvas file; any other formula column is the number it works out to, at the decimals you chose, and text that a spreadsheet would run as a formula is written as plain text.
 
 ## Anonymizing a file
 
