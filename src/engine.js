@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.0';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.1';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -622,29 +622,94 @@
   /**
    * The mistake of comparing a share with a plain number. Parts and the course grade are shares (50% = 0.5), bonus
    * sources are points. "FINAL > 50" can never hold and "HANDOUTS >= 20%" means a fifth of a point, so both are
-   * reported. kindOf(name) gives 'share' or 'points'. Returns a list of plain-language messages.
+   * reported. The scale is followed through arithmetic and functions, so avg(HW, FINAL) >= 65 and
+   * (HW + FINAL) / 2 >= 65 are caught too, while FINAL * 100 > 50 (converted to percent on purpose) is not.
+   * Adding or comparing a bare share and bare points (GRADE + BONUS) is reported as well.
+   * kindOf(name) gives 'share' or 'points'. Returns a list of plain-language messages.
    */
   GB.formulaUnitProblems = function (ast, kindOf) {
     const out = [];
-    const lit = x => (x.t === 'num' ? x : x.t === 'neg' && x.a.t === 'num' ? x.a : null);
-    const walk = x => {
-      if (!x) return;
-      if (x.t === 'cmp') {
-        [[x.a, x.b], [x.b, x.a]].forEach(([v, n]) => {
-          const k = lit(n);
-          if (v.t !== 'var' || !k) return;
-          const kind = kindOf(v.name);
-          if (kind === 'share' && !k.pct && Math.abs(k.v) > 1)
-            out.push(v.name + ' is a share from 0% to 100%, so it is never compared with ' + k.v + '. Write ' + k.v + '% if you mean ' + k.v + ' percent');
-          if (kind === 'points' && k.pct)
-            out.push(v.name + ' is a number of points, not a percentage. Write ' + GB.fmt(k.v * 100, 6) + ' without the % sign');
-        });
+    const say = m => { if (out.indexOf(m) < 0) out.push(m); };
+    const uniq = a => a.filter((v, i) => a.indexOf(v) === i);
+    const listed = a => (a.length === 1 ? a[0] : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]);
+    const plain = v => String(Math.round(Math.abs(v) * 1e6) / 1e6);
+    const hasPct = x => !!x && ((x.t === 'num' && !!x.pct) || hasPct(x.a) || hasPct(x.b) || (x.args || []).some(hasPct));
+    const constVal = x => { try { const v = GB.evalFormula(x, dict()); return typeof v === 'number' && isFinite(v) ? v : null; } catch (e) { return null; } };
+    const OTHER = names => ({ kind: 'other', hi: Infinity, names, scaled: true, up: true });
+    const mix = (sh, pt, how) => say(listed(uniq(sh.names)) + (uniq(sh.names).length === 1 ? ' is a share' : ' are shares') + ' (100% is 1) and ' + listed(uniq(pt.names)) + (uniq(pt.names).length === 1 ? ' is' : ' are') +
+      ' a number of points, so ' + how + ' them mixes two scales. Multiply the share by 100 to work in percent, for example ' + sh.names[0] + ' * 100');
+    // Several values on one scale (a sum, a largest, an average). hi is the most the result can be when a share is at most 1.
+    const join = (xs, hi, how) => {
+      const vs = xs.filter(a => a.kind !== 'const'), names = [].concat.apply([], xs.map(a => a.names));
+      if (!vs.length) return { kind: 'const', hi, names: [], pct: xs.some(a => a.pct) };
+      if (vs.some(a => a.kind === 'other' || a.kind === 'bool')) return OTHER(names);
+      const sh = vs.filter(a => a.kind === 'share'), pt = vs.filter(a => a.kind === 'points');
+      if (sh.length && pt.length) {
+        const s1 = sh.find(a => !a.scaled), p1 = pt.find(a => !a.scaled);
+        if (how && s1 && p1) mix(s1, p1, how);
+        return OTHER(names);
       }
-      if (x.a) walk(x.a);
-      if (x.b) walk(x.b);
-      if (x.args) x.args.forEach(walk);
+      return { kind: vs[0].kind, hi, names, scaled: vs.some(a => a.scaled), up: vs.some(a => a.up) };
     };
-    walk(ast);
+    const info = x => {
+      switch (x.t) {
+        case 'num': return { kind: 'const', hi: Math.abs(x.v), names: [], pct: !!x.pct };
+        case 'var': { const k = kindOf(x.name); return k === 'share' || k === 'points' ? { kind: k, hi: k === 'share' ? 1 : Infinity, names: [x.name], scaled: false, up: false } : OTHER([x.name]); }
+        case 'neg': return info(x.a);
+        case 'and': case 'or': info(x.a); info(x.b); return { kind: 'bool', hi: Infinity, names: [] };
+        case 'not': info(x.a); return { kind: 'bool', hi: Infinity, names: [] };
+        case 'cmp': {
+          const a = info(x.a), b = info(x.b);
+          [[a, x.a, b, x.b], [b, x.b, a, x.a]].forEach(q => {
+            const v = q[0], vNode = q[1], c = q[2], cNode = q[3];
+            if (c.kind !== 'const') return;
+            if (v.kind === 'share' && !v.up && !c.pct) {
+              const k = constVal(cNode);
+              if (k != null && Math.abs(k) > Math.max(1, v.hi) + 1e-9) {
+                const n = uniq(v.names);
+                say(vNode.t === 'var'
+                  ? n[0] + ' is a share from 0% to 100%, so it is never compared with ' + plain(k) + '. Write ' + plain(k) + '% if you mean ' + plain(k) + ' percent'
+                  : listed(n) + (n.length === 1 ? ' is a share' : ' are shares') + ' from 0% to 100% (100% is 1), so this side is never compared with ' + plain(k) + '. Write ' + plain(k) + '% if you mean ' + plain(k) + ' percent');
+              }
+            }
+            if (v.kind === 'points' && !v.scaled && c.pct) {
+              const n = uniq(v.names), lit = cNode.t === 'num' ? cNode : cNode.t === 'neg' && cNode.a.t === 'num' ? cNode.a : null;
+              say(listed(n) + (n.length === 1 ? ' is' : ' are') + ' a number of points, not a percentage. Write ' + (lit ? GB.fmt(lit.v * 100, 6) : 'the number') + ' without the % sign');
+            }
+          });
+          if (a.kind === 'share' && !a.scaled && b.kind === 'points' && !b.scaled) mix(a, b, 'comparing');
+          if (b.kind === 'share' && !b.scaled && a.kind === 'points' && !a.scaled) mix(b, a, 'comparing');
+          return { kind: 'bool', hi: Infinity, names: [] };
+        }
+        case 'bin': {
+          const a = info(x.a), b = info(x.b);
+          if (x.op === '+' || x.op === '-') return join([a, b], a.hi + b.hi, 'adding');
+          const names = a.names.concat(b.names);
+          if (a.kind === 'const' && b.kind === 'const') { const k = constVal(x); return { kind: 'const', hi: k == null ? Infinity : Math.abs(k), names: [], pct: a.pct || b.pct }; }
+          if (x.op === '*' && (a.kind === 'const' || b.kind === 'const')) {
+            const v = a.kind === 'const' ? b : a, k = constVal(a.kind === 'const' ? x.a : x.b);
+            if (k == null || (v.kind !== 'share' && v.kind !== 'points')) return OTHER(names);
+            return { kind: v.kind, hi: v.hi * Math.abs(k), names, scaled: true, up: v.up || Math.abs(k) > 1 + 1e-9 };
+          }
+          if (x.op === '/' && b.kind === 'const') {
+            const k = constVal(x.b);
+            if (!k || (a.kind !== 'share' && a.kind !== 'points')) return OTHER(names);
+            return { kind: a.kind, hi: a.hi / Math.abs(k), names, scaled: true, up: a.up || Math.abs(k) < 1 - 1e-9 };
+          }
+          return OTHER(names);
+        }
+        case 'call': {
+          const xs = (x.args || []).map(info);
+          if (x.fn === 'if') return xs.length === 3 ? join([xs[1], xs[2]], Math.max(xs[1].hi, xs[2].hi), '') : OTHER([]);
+          if (x.fn === 'abs' || x.fn === 'round' || x.fn === 'floor' || x.fn === 'ceil') return xs[0] ? Object.assign({}, xs[0], { hi: x.fn === 'abs' ? xs[0].hi : Math.max(1, Math.ceil(xs[0].hi)) }) : OTHER([]);
+          if (x.fn === 'sum') return join(xs, xs.reduce((t, a) => t + a.hi, 0), 'adding');
+          if (x.fn === 'max' || x.fn === 'min' || x.fn === 'avg') return join(xs, xs.reduce((t, a) => Math.max(t, a.hi), 0), 'putting');
+          return OTHER([].concat.apply([], xs.map(a => a.names)));
+        }
+        default: return OTHER([]);
+      }
+    };
+    info(ast);
     return out;
   };
 
@@ -790,12 +855,14 @@
     sc.components.forEach(c => { env[c.id] = r.comps[c.id] && r.comps[c.id].value != null ? r.comps[c.id].value : null; });
     const known = r.bonus.total != null;
     sc.bonus.items.forEach(b => { env[GB.bonusKey(b)] = known && r.bonus.items[b.id] ? r.bonus.items[b.id].worth : null; });
-    env.GRADE = r.percent != null ? r.percent / 100 : null;
+    // With rounding on, the rounded percentage is the grade: it decides the letter, so a rule sees the same number.
+    env.GRADE = r.percent != null ? roundForLetter(sc, r.percent) / 100 : null;
     env.BONUS = known ? r.bonus.total : null;
-    if (withFinal) env.GRADE_WITH_BONUS = r.finalPercent != null ? r.finalPercent / 100 : null;
+    if (withFinal) env.GRADE_WITH_BONUS = r.finalPercent != null ? roundForLetter(sc, r.finalPercent) / 100 : null;
     return env;
   };
   const RULE_THEN = ['up', 'points', 'atleast', 'atmost'];
+  const BIG_AMOUNT = 10;        // a rule that adds more percentage points than this to one student is asked about
   /** Does the bonus rule add to the course percentage? Does it change letters? */
   GB.bonusAddsPercent = rule => rule.mode === 'points' || (rule.mode === 'custom' && (rule.rules || []).some(q => q.then === 'points'));
   /** The bonus rule in words, one line per rule, for the summary sheet and the page. */
@@ -1312,7 +1379,7 @@
     const lowest = scale.length - 1;
     let bumpLowestAffected = 0;
     // per custom rule: who it fits, who it is used for, who could not be decided, and what needs asking
-    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], error: '' }));
+    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], big: [], most: 0, error: '' }));
     const ruleClash = [];
     let ruleJudged = 0;             // students every rule could be decided for
     const filled = dict();          // part|column -> how many students have a row, and how many of them a score
@@ -1477,6 +1544,7 @@
             if (a == null) { unknown = true; ruleStats[n].unknown++; return; }
             extra += a;
             if (a < -EPS && count) ruleStats[n].negative.push(s.i);
+            if (a > BIG_AMOUNT + EPS && count) { ruleStats[n].big.push(s.i); ruleStats[n].most = Math.max(ruleStats[n].most, a); }
           });
           if (unknown) { res.finalLetterIdx = null; res.finalPercent = null; }
           else {
@@ -1485,12 +1553,15 @@
             res.finalPercent = res.percent + extra;
             // Fixed order, whatever order the rules are listed in: percentage points first, then steps up,
             // then "at least", and "at most" last, so a cap always holds.
-            let at = letterIdx(res.finalPercent), floor = null, cap = null;
+            // Whether a student "has the lowest letter" is decided once, from the letter after the points and before
+            // any step, so two rules that answer the lowest-letter question differently do not depend on their order.
+            const base = letterIdx(res.finalPercent);
+            let at = base, floor = null, cap = null;
             used.forEach(n => {
               const q = cRules[n];
               if (count) ruleStats[n].used.push(s.i);
               if (q.then === 'up') {
-                if (at === lowest && q.lowest !== true) { if (q.lowest == null && count) ruleStats[n].atLowest.push(s.i); }
+                if (base === lowest && q.lowest !== true) { if (q.lowest == null && count) ruleStats[n].atLowest.push(s.i); }
                 else at = Math.max(0, at - ruleInfo[n].steps);
               } else if (q.then === 'atleast') floor = floor == null ? ruleInfo[n].idx : Math.min(floor, ruleInfo[n].idx);
               else if (q.then === 'atmost') cap = cap == null ? ruleInfo[n].idx : Math.max(cap, ruleInfo[n].idx);
@@ -1621,12 +1692,19 @@
       const all = judgeable > 0 && ruleJudged === judgeable;        // every student's rules could be decided
       cRules.forEach((q, n) => {
         const x = ruleStats[n], where = { rule: n }, label = ruleLabel(n);
-        const what = [q.when, q.then, q.steps, q.amount, q.letter, rule.combine];
+        const uses = ruleInfo[n].vars.concat(ruleInfo[n].amount ? ruleInfo[n].amount.vars : []);
+        const defs = [];
+        comps.forEach(c => { if (uses.indexOf(c.id) >= 0) defs.push([c.id, c.type, c.slot, c.cols, c.denom, c.drop, c.formula]); });
+        sc.bonus.items.forEach(b => { if (uses.indexOf(GB.bonusKey(b)) >= 0 || uses.indexOf('BONUS') >= 0) defs.push([b.id, b.type, b.slot, b.cols, b.valueHeader, b.distinctHeader, b.scale]); });
+        const what = [q.when, q.then, q.steps, q.amount, q.letter, rule.combine, defs];
         if (x.error) add('block', 'bonus', 'crule-eval:' + n, '"' + label + '" cannot be worked out for at least one student', x.error + '.', where);
         if (x.atLowest.length) add('block', 'bonus', 'crule-lowest:' + n, x.atLowest.length + ' student(s) have the lowest letter (' + scale[lowest].letter + ') and fit "' + label + '"',
           'Should this rule lift a ' + scale[lowest].letter + ' to ' + scale[Math.max(0, lowest - ruleInfo[n].steps)].letter + '? Answer yes or no.', Object.assign({ question: 'crule-lowest', students: x.atLowest }, where));
         if (x.negative.length) add('warn', 'bonus', 'crule-neg:' + q.id, '"' + label + '" takes percentage points away from ' + x.negative.length + ' student(s)',
           'The amount comes out below zero for them, so their course grade goes down. Confirm that this is intended.', Object.assign({ students: x.negative, sig: [what, x.negative] }, where));
+        if (x.big.length) add('warn', 'bonus', 'crule-big:' + q.id, '"' + label + '" adds more than ' + BIG_AMOUNT + ' percentage points for ' + x.big.length + ' student(s)',
+          'The most it adds is ' + GB.fmt(x.most, 2) + ' percentage points of the course grade. The amount is in percentage points, not bonus points, so an amount such as BONUS adds one whole point of grade per bonus point. Confirm that this is intended.',
+          Object.assign({ students: x.big, sig: [what, x.big, GB.fmt(x.most, 6)] }, where));
         if (!all) return;
         if (x.fits.length === judgeable) add('warn', 'bonus', 'crule-all:' + q.id, '"' + label + '" fits every student',
           'All ' + judgeable + ' students meet "' + String(q.when).trim() + '". Confirm only if the rule is meant for everyone.', Object.assign({ sig: [what, judgeable] }, where));
@@ -2228,7 +2306,7 @@
     if (isObj(raw) && raw.app === 'grade-transfer-work') throw new Error('This is a work file, not a setup file. Open it with Open work.');
     if (!isObj(raw) || !Array.isArray(raw.slots) || !Array.isArray(raw.components)) throw new Error('This is not a Grade Transfer setup file.');
     let o;
-    try { o = JSON.parse(JSON.stringify(raw)); } catch (e) { throw new Error('This setup file is damaged or was not made by this page.'); }
+    try { o = JSON.parse(JSON.stringify(raw), (k, v) => (k === '__proto__' ? undefined : v)); } catch (e) { throw new Error('This setup file is damaged or was not made by this page.'); }
     o = migrate(o, notes, 'setup file');
     const items = isObj(o.bonus) && Array.isArray(o.bonus.items) ? o.bonus.items : [];
     if (o.slots.length > 60 || o.components.length > 200 || items.length > 200 || (Array.isArray(o.scale) && o.scale.length > 60) || (Array.isArray(o.export) && o.export.length > 400))
@@ -2283,7 +2361,9 @@
         amount: text(x.amount, ''), letter: text(x.letter, ''), lowest: x.lowest === true || x.lowest === false ? x.lowest : null });
     });
     if (rawRules.some(x => x.then != null && RULE_THEN.indexOf(x.then) < 0)) notes.push('A bonus rule in this file does something this version does not know. Choose what it does again on the Bonus step.');
-    sc.bonus.rule.combine = oneOf(sc.bonus.rule.combine, ['all', 'first'], 'all');
+    if (sc.bonus.rule.combine != null && ['all', 'first'].indexOf(sc.bonus.rule.combine) < 0 && sc.bonus.rule.mode === 'custom')
+      notes.push('This file says what happens when several bonus rules fit a student in a way this version does not know. Choose it again on the Bonus step.');
+    sc.bonus.rule.combine = sc.bonus.rule.combine == null ? 'all' : oneOf(sc.bonus.rule.combine, ['all', 'first'], '');
     sc.reports = GB.readReports(o.reports, notes);
     sc.bonus.rule.op = oneOf(sc.bonus.rule.op, ['>', '>='], '>');
     if (sc.bonus.rule.bumpLowest !== true && sc.bonus.rule.bumpLowest !== false) sc.bonus.rule.bumpLowest = null;

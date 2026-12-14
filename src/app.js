@@ -779,7 +779,7 @@
         '<p class="small mt"><b>Examples.</b> <code>HANDOUTS &gt;= 20 and FINAL &gt; 0</code> · <code>BONUS &gt; 35 or SECTION &gt;= 8</code> · <code>GRADE &gt;= 59.5% and not (FINAL = 0)</code></p></div>' +
         rules.map(ruleCard).join('') +
         '<div class="row mid" style="margin-bottom:14px">' + btn('Add a rule', 'addRule') +
-        (rules.length > 1 ? '<label class="row mid small" style="gap:8px">When more than one rule fits a student <select data-set="scheme.bonus.rule.combine">' + opt('all', 'every rule that fits counts', r.combine) + opt('first', 'only the first one counts, top to bottom', r.combine) + '</select></label>' : '') + '</div>' +
+        (rules.length > 1 || (r.combine !== 'all' && r.combine !== 'first') ? '<label class="row mid small" style="gap:8px">When more than one rule fits a student <select data-set="scheme.bonus.rule.combine">' + (r.combine !== 'all' && r.combine !== 'first' ? opt('', 'Choose\u2026', '') : '') + opt('all', 'every rule that fits counts', r.combine) + opt('first', 'only the first one counts, top to bottom', r.combine) + '</select></label>' : '') + '</div>' +
         '<p class="small muted" style="margin:-4px 0 14px">A student\'s final letter is worked out in this order, whatever order the rules are in: percentage points are added first, then the letter moves up, then "at least" applies, and "at most" applies last.' +
         (st && st.graded && !S.res.issues.some(x => x.step === 'bonus' && x.level === 'block') ? ' Right now ' + st.bumped + ' letter(s) go up' + (st.lowered ? ' and ' + st.lowered + ' go down' : '') + '.' : '') + '</p>';
     }
@@ -1267,11 +1267,24 @@
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
-  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow'];
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big'];
   const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
   /** A column title that no other column of the export has yet. */
   const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
   const newId = (prefix, list) => { let n = list.length + 1; while (list.some(x => x.id === prefix + n)) n++; return prefix + n; };
+  // Like newId, but also skips a name that a rule, a formula or an export still mentions (left over from something
+  // that was removed), so the new part or bonus source cannot silently take its place there.
+  const unusedId = (prefix, list) => {
+    const sc = S.scheme, t = [];
+    sc.components.forEach(c => t.push(c.formula));
+    ((sc.bonus.rule && sc.bonus.rule.rules) || []).forEach(q => { if (q) t.push(q.when, q.amount); });
+    (sc.reports || []).forEach(r => { t.push(r.when); (r.columns || []).forEach(c => t.push(c.formula, c.ref)); });
+    (sc.export || []).forEach(e => { if (e) t.push(e.comp); });
+    const words = ' ' + t.filter(x => typeof x === 'string').join(' ').replace(/[^A-Za-z0-9_]+/g, ' ') + ' ';
+    let n = list.length + 1;
+    while (list.some(x => x.id === prefix + n) || words.indexOf(' ' + prefix + n + ' ') >= 0) n++;
+    return prefix + n;
+  };
   const colsOf = (kind, n) => (kind === 'c' ? S.scheme.components[n].cols.map(x => x.h) : S.scheme.bonus.items[n].cols);
   function setCols(kind, n, headers) {
     if (kind === 'c') { const c = S.scheme.components[n], old = new Map(c.cols.map(x => [x.h, x])); c.cols = headers.map(h => old.get(h) || { h, max: null }); }
@@ -1424,9 +1437,9 @@
       }
       dialog(is.title, h);
     },
-    addComp: () => { const id = newId('PART', S.scheme.components); S.scheme.components.push({ id, name: '', type: 'columns', slot: S.scheme.slots[0] ? S.scheme.slots[0].id : null, cols: [], denom: null, drop: 0, formula: '', weight: 0 }); refresh(); },
+    addComp: () => { const id = unusedId('PART', S.scheme.components); S.scheme.components.push({ id, name: '', type: 'columns', slot: S.scheme.slots[0] ? S.scheme.slots[0].id : null, cols: [], denom: null, drop: 0, formula: '', weight: 0 }); refresh(); },
     rmComp: d => { forgetAnswers(['neg', 'overcell', 'dupcol', 'maxvaries', 'crange', 'dropmix', 'frange', 'maxdiff', 'denomdiff', 'allblank', 'versions', 'fewscores'], S.scheme.components[Number(d.n)].id); S.scheme.components.splice(Number(d.n), 1); S.ui.picker = null; refresh(); },
-    addBonus: () => { S.scheme.bonus.items.push({ id: newId('b', S.scheme.bonus.items), name: '', type: 'columns', slot: S.scheme.slots[0] ? S.scheme.slots[0].id : null, cols: [], valueHeader: null, distinctHeader: null, scale: 1 }); refresh(); },
+    addBonus: () => { S.scheme.bonus.items.push({ id: unusedId('b', S.scheme.bonus.items), name: '', type: 'columns', slot: S.scheme.slots[0] ? S.scheme.slots[0].id : null, cols: [], valueHeader: null, distinctHeader: null, scale: 1 }); refresh(); },
     rmBonus: d => { forgetAnswers(['bneg', 'bover', 'bscaleneg'], S.scheme.bonus.items[Number(d.n)].id); S.scheme.bonus.items.splice(Number(d.n), 1); S.ui.picker = null; refresh(); },
     picker: d => { S.ui.picker = S.ui.picker === d.id ? null : d.id; S.ui.pickQ = ''; render(); },
     pickDone: () => { S.ui.picker = null; render(); },

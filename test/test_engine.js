@@ -1835,7 +1835,8 @@ test('custom rules: percentage points from a formula, and the columns that may c
   assert.deepStrictEqual(blocksOf(amt('')), ['crule-amount:0']);
   assert.deepStrictEqual(blocksOf(amt('BONUS > 2')), ['crule-amount:0']);
   assert.deepStrictEqual(warnsOf(amt('2%')), ['crule-pct:r1'], '2% of a percentage point is almost never meant');
-  assert.deepStrictEqual(warnsOf(amt('BONUS - 10')), ['crule-neg:r1'], 'a negative amount lowers grades');
+  assert.deepStrictEqual(warnsOf(amt('BONUS - 30')), ['crule-neg:r1'], 'a negative amount lowers grades');
+  assert.deepStrictEqual(warnsOf(amt('BONUS - 10')), ['crule-big:r1', 'crule-neg:r1'], 'and one above 10 percentage points is asked about too');
   assert.deepStrictEqual(amt('BONUS - 10').issues.find(i => i.key === 'crule-neg:r1').students, [4, 5]);
 });
 
@@ -2036,6 +2037,113 @@ test('custom export: a grade just under a cutoff is never written as the cutoff,
   const b = GB.buildReport(st, GB.compute(st), rep);
   assert.deepStrictEqual(b.errors, []);
   assert.deepStrictEqual(b.rows, [['', '', ''], ['', '', '']]);
+});
+
+/* ---------- v1.7.1: what an independent review of the custom rules found ---------- */
+test('custom rules: a share wrapped in arithmetic or a function is still checked against plain numbers', () => {
+  const names = GB.ruleNames(ruleState([]).scheme);
+  const bad = src => { try { GB.checkFormula(src, 'bool', names); return ''; } catch (e) { return e.message; } };
+  ['avg(HW, FINAL) >= 65', '(HW + FINAL) / 2 >= 65', 'max(FINAL, HW) > 50', 'round(GRADE, 2) >= 69.5', 'FINAL + 0 > 50', '50 <= FINAL', 'not FINAL > 50',
+    'FINAL > 50.0', 'FINAL > 25 + 25', 'if(HW > 0, FINAL, HW) > 50', 'abs(FINAL - HW) > 5', 'HANDOUTS >= 20 or avg(HW, FINAL) >= 65'].forEach(src =>
+    assert.ok(/never compared with/.test(bad(src)), src + ' -> ' + bad(src)));
+  assert.strictEqual(bad('FINAL > 50'), 'FINAL is a share from 0% to 100%, so it is never compared with 50. Write 50% if you mean 50 percent');
+  assert.ok(/HW and FINAL are shares.*Write 65%/.test(bad('avg(HW, FINAL) >= 65')), bad('avg(HW, FINAL) >= 65'));
+  ['HANDOUTS + 0 >= 20%', 'max(HANDOUTS, BONUS) >= 20%', 'round(HANDOUTS) = 20%'].forEach(src => assert.ok(/not a percentage/.test(bad(src)), src + ' -> ' + bad(src)));
+  // a bare share and bare points do not go together
+  ['GRADE + BONUS >= 90', 'FINAL > HANDOUTS', 'max(FINAL, HANDOUTS) > 0', 'sum(HW, BONUS) > 1'].forEach(src => assert.ok(/mixes two scales/.test(bad(src)), src + ' -> ' + bad(src)));
+  // written correctly, including the deliberate conversions, nothing is refused
+  ['avg(HW, FINAL) >= 65%', '(HW + FINAL) / 2 >= 0.65', 'FINAL * 100 > 50', 'GRADE * 100 + BONUS >= 90', 'GRADE + BONUS / 100 >= 90%', 'HW + FINAL > 1.5', 'HANDOUTS / 25 >= 80%',
+    'HANDOUTS >= 20 and FINAL > 0', 'BONUS > 35 or HANDOUTS >= 8', 'GRADE >= 59.5% and not (FINAL = 0)', 'FINAL > 1', 'FINAL >= 0.5', 'round(GRADE * 100) >= 90', 'if(FINAL > 0, BONUS, 0) > 30',
+    'FINAL / HW > 2', 'HANDOUTS * 2 > 40', 'abs(HW - FINAL) < 10%'].forEach(src => assert.strictEqual(bad(src), '', src));
+  // the rule the review used: it is refused instead of quietly never applying its second half
+  const r = GB.compute(ruleState([{ when: 'HANDOUTS >= 20 or avg(HW, FINAL) >= 65', lowest: true }]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-when:0']); assert.strictEqual(r.ready, false);
+  assert.deepStrictEqual(finals(GB.compute(ruleState([{ when: 'HANDOUTS >= 20 or avg(HW, FINAL) >= 65%', lowest: true }]))), ['A', 'B', 'D-', 'D-', 'C', 'A']);
+  // an export formula is checked the same way
+  const st = ruleState([{ when: 'BONUS > 100' }]); st.scheme.acks['crule-nobody:r1'] = true;
+  const rep = GB.newReport(st.scheme, 'x1'); rep.columns = [{ kind: 'formula', ref: '', col: '', title: 'T', formula: 'avg(HW, FINAL) >= 65', text: '', as: 'number' }];
+  assert.ok(/never compared with 65/.test(GB.buildReport(st, GB.compute(st), rep).errors[0].msg));
+});
+
+test('custom rules: GRADE is the grade the letters are decided on, so it follows the rounding rule', () => {
+  const mk = round => {
+    const st = tiny([part('HW', 'hw', 100)], [['ID', 'hw'], ['1', '89.46'], ['2', '89.5'], ['3', '70']],
+      [['Student', 'ID', 'SIS User ID', 'SIS Login ID', 'Section'], ['    Points Possible', '', '', '', ''], ['One, S', '11', '1', 'one', 'A'], ['Two, S', '12', '2', 'two', 'A'], ['Three, S', '13', '3', 'three', 'A']]);
+    st.scheme.components[0].denom = 100;
+    st.scheme.rounding = round ? { mode: 'round', decimals: 1 } : { mode: 'exact', decimals: 2 };
+    st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: 'all',
+      rules: [{ id: 'r1', name: '', when: 'GRADE >= 89.5%', then: 'atleast', steps: 1, amount: '', letter: 'A-', lowest: null }] });
+    st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }];
+    return st;
+  };
+  let st = mk(true), r = GB.compute(st);
+  assert.deepStrictEqual(r.students.map(x => GB.shownPercent(st.scheme, x.percent, 2)), ['89.5', '89.5', '70'], 'both students show 89.5');
+  assert.deepStrictEqual(finals(r).slice(0, 2), ['A-', 'A-'], 'and both get what a rule on 89.5% gives');
+  st = mk(false); r = GB.compute(st);
+  assert.deepStrictEqual(finals(r).slice(0, 2), ['B+', 'A-'], 'without rounding the exact grade decides');
+  // the export builder agrees with the grade it prints next to it
+  st = mk(true); r = GB.compute(st);
+  const rep = GB.newReport(st.scheme, 'x1'); rep.rows = 'all';
+  rep.columns = [{ kind: 'grade', ref: '', col: '', title: 'G', formula: '', text: '', as: 'number' }, { kind: 'formula', ref: '', col: '', title: 'T', formula: 'GRADE >= 89.5%', text: '', as: 'number' },
+    { kind: 'formula', ref: '', col: '', title: 'W', formula: 'GRADE_WITH_BONUS * 100', text: '', as: 'number' }];
+  const b = GB.buildReport(st, r, rep);
+  assert.deepStrictEqual(b.errors, []);
+  assert.deepStrictEqual(b.rows.slice(0, 2).map(x => x.slice(0, 2)), [['89.5', 'yes'], ['89.5', 'yes']]);
+  assert.strictEqual(Number(b.rows[0][2]), 89.5);
+});
+
+test('custom rules: two "move up" rules with different lowest-letter answers give the same letters in either order', () => {
+  const a = { when: 'HANDOUTS >= 20', lowest: false }, b = { when: 'HANDOUTS >= 20', lowest: true };
+  const one = GB.compute(ruleState([a, b])), two = GB.compute(ruleState([b, a]));
+  assert.deepStrictEqual(finals(one), finals(two));
+  assert.deepStrictEqual(finals(one), ['A', 'B+', 'D-', 'D-', 'C-', 'A'], 'a student at F is lifted by the rule that says so, once; everyone else moves two steps (A is the top)');
+  assert.strictEqual(one.ready, true);
+  // still asked for each rule that has no answer
+  assert.deepStrictEqual(blocksOf(GB.compute(ruleState([{ when: 'HANDOUTS >= 20' }, b]))), ['crule-lowest:0']);
+  assert.deepStrictEqual(blocksOf(GB.compute(ruleState([b, { when: 'HANDOUTS >= 20' }]))), ['crule-lowest:1']);
+});
+
+test('custom rules: a large amount is asked about, and a confirmation does not outlive a change to what a name stands for', () => {
+  let st = ruleState([{ when: 'FINAL > 0', then: 'points', amount: 'BONUS' }]);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['crule-big:r1']); assert.strictEqual(r.ready, false);
+  assert.ok(/25/.test(r.issues.find(i => i.key === 'crule-big:r1').detail));
+  yesAll(st); assert.strictEqual(GB.compute(st).ready, true);
+  st.scheme.bonus.items[0].scale = 2;                    // the same rule text now means twice as much
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-big:r1'], 'so it is asked again');
+  assert.deepStrictEqual(warnsOf(GB.compute(ruleState([{ when: 'FINAL > 0', then: 'points', amount: 'min(BONUS / 10, 2)' }]))), []);
+  assert.deepStrictEqual(warnsOf(GB.compute(ruleState([{ when: 'FINAL > 0', then: 'points', amount: '10' }]))), [], 'ten points is not over the line');
+  // "fits nobody" confirmed for one meaning of HANDOUTS is asked again for another
+  st = ruleState([{ when: 'HANDOUTS > 100' }]);
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-nobody:r1']);
+  yesAll(st); assert.strictEqual(GB.compute(st).ready, true);
+  st.scheme.bonus.items[0].scale = 0.5;
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-nobody:r1']);
+});
+
+test('saved files: an unknown way of combining rules is asked about, and a __proto__ key stays harmless', () => {
+  const st = ruleState([{ when: 'HANDOUTS >= 20', lowest: true }, { when: 'FINAL = 0', then: 'atmost', letter: 'F' }]);
+  const raw = JSON.parse(JSON.stringify(GB.packSetup(st.scheme)));
+  raw.bonus.rule.combine = 'best';
+  const got = GB.readSetup(raw);
+  assert.strictEqual(got.scheme.bonus.rule.combine, '', 'not turned into "every rule counts"');
+  assert.ok(got.notes.some(n => /several bonus rules/.test(n)));
+  st.scheme = got.scheme;
+  const r = GB.compute(st);
+  assert.ok(blocksOf(r).indexOf('crule-combine') >= 0); assert.strictEqual(r.ready, false);
+  assert.ok(r.students.every(x => x.finalLetter == null || x.finalLetter === ''), 'no final letter is worked out until it is chosen');
+  // a file without the field (every earlier version) still means "every rule counts", and the built-in rules never ask
+  const old = JSON.parse(JSON.stringify(GB.packSetup(st.scheme))); delete old.bonus.rule.combine;
+  assert.strictEqual(GB.readSetup(old).scheme.bonus.rule.combine, 'all');
+  const step = JSON.parse(JSON.stringify(GB.packSetup(GB.templateScheme()))); step.bonus.rule.combine = 'best';
+  assert.deepStrictEqual(GB.readSetup(step).notes.filter(n => /several bonus rules/.test(n)), []);
+  // __proto__ as a key of a rule, a part or the file itself
+  const evil = JSON.parse(JSON.stringify(GB.packSetup(ruleState([{ when: 'HANDOUTS >= 20', lowest: true }]).scheme))
+    .replace('"when":', '"__proto__":{"x":1},"when":').replace('"components":[{', '"components":[{"__proto__":{"y":1},').replace(/^\{/, '{"__proto__":{"z":1},'));
+  const sc = GB.readSetup(evil).scheme;
+  assert.strictEqual(Object.getPrototypeOf(sc.bonus.rule.rules[0]), Object.prototype);
+  assert.strictEqual(Object.getPrototypeOf(sc.components[0]), Object.prototype);
+  assert.strictEqual(sc.bonus.rule.rules[0].x, undefined); assert.strictEqual(sc.components[0].y, undefined); assert.strictEqual(sc.z, undefined);
 });
 
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');

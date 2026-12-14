@@ -135,11 +135,11 @@ When the two built-in bonus rules are not enough, choose **Custom rules** on the
 
 **Names.** Every part of the grade goes by its short name (`HW`, `FINAL`, ...) and every bonus source by the short name you give it in its box (`HANDOUTS`). `GRADE` is the course grade before bonus and `BONUS` is the bonus total. The page lists them all next to the rules. Capital letters matter.
 
-**Shares and points.** A part and `GRADE` are shares, so half is written `50%` (or `0.5`). Bonus names are points, written as plain numbers. Mixing them up is the easiest mistake to make, so the page refuses a rule that compares a share with a plain number above 1 (`FINAL > 50` can never be true: write `FINAL > 50%`) or points with a percentage (`HANDOUTS >= 20%`).
+**Shares and points.** A part and `GRADE` are shares, so half is written `50%` (or `0.5`). Bonus names are points, written as plain numbers. Mixing them up is the easiest mistake to make, so the page refuses a rule that compares a share with a plain number above 1 (`FINAL > 50` can never be true: write `FINAL > 50%`), also when the share is inside a function or a sum (`avg(HW, FINAL) >= 65`), or points with a percentage (`HANDOUTS >= 20%`), or that adds or compares a share and points directly (`GRADE + BONUS`: write `GRADE * 100 + BONUS` to work in percent). `GRADE` is the grade the letters are decided on: with rounding switched on it is the rounded percentage, so `GRADE >= 89.5%` agrees with the number shown.
 
 **What you can write.** Compare with `>` `>=` `<` `<=` `=` `!=`; join tests with `and`, `or`, `not` and brackets; use `+ - * /`, `max`, `min`, `avg`, `sum`, `abs`, `round`, `floor`, `ceil` and `if(test, then, otherwise)`.
 
-**Several rules.** You choose whether every rule that fits a student counts, or only the first one from the top (use that for tiers: the highest tier first). Whatever order the rules are listed in, a student's final letter is worked out in the same order: percentage points are added first, then the letter moves up, then "at least" applies, and "at most" applies last, so a cap always holds.
+**Several rules.** You choose whether every rule that fits a student counts, or only the first one from the top (use that for tiers: the highest tier first). Whatever order the rules are listed in, a student's final letter is worked out in the same order: percentage points are added first, then the letter moves up, then "at least" applies, and "at most" applies last, so a cap always holds. Whether a student "has the lowest letter" is decided once, before any rule moves the letter.
 
 **It still asks instead of guessing.** A rule is never half-applied. The page stops and asks when:
 
@@ -147,11 +147,11 @@ When the two built-in bonus rules are not enough, choose **Custom rules** on the
 - a value a rule needs is not known yet for a student (a file that is not done, an unreadable cell): that student gets no final letter until it is
 - a student with the lowest letter fits a rule that moves the letter up: yes or no, per rule
 - a rule fits every student, fits no student, or can never take effect because a rule above it always applies first
-- an amount comes out negative, so the rule would lower grades, or is written like `2%` (a fiftieth of a percentage point)
+- an amount comes out negative, so the rule would lower grades, is written like `2%` (a fiftieth of a percentage point), or adds more than 10 percentage points to a student (an amount of `BONUS` adds a whole point of grade per bonus point)
 - a student fits an "at least" rule and an "at most" rule that disagree
 - a rule divides by zero for some student
 
-Every confirmation is tied to the rule as written and to the class it was given for: change the rule or replace a file and it is asked again. The Review step shows, for each student, which rules were used, and the results files say so in the Notes column.
+Every confirmation is tied to the rule as written, to what the names in it stand for, and to the class it was given for: change the rule, a bonus source it uses, or a file, and it is asked again. The Review step shows, for each student, which rules were used, and the results files say so in the Notes column.
 
 ## Saving: three different things
 
