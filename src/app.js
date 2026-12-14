@@ -1267,7 +1267,7 @@
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
-  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big'];
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part'];
   const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
   /** A column title that no other column of the export has yet. */
   const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
@@ -1516,7 +1516,7 @@
       r.mode = el.value;
       if (r.mode !== 'custom') return;
       r.rules = r.rules || [];
-      if (r.combine !== 'all' && r.combine !== 'first') r.combine = 'all';
+      if (r.combine == null) r.combine = 'all';        // a value this version does not know stays, and the page asks
       if (r.rules.length) return;
       // Start from the rule that was set before, so nothing has to be typed twice.
       const q = blankRule(r.rules), t = GB.num(String(r.threshold == null ? '' : r.threshold));
