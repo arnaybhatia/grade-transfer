@@ -1668,4 +1668,374 @@ test('review 9.2: a column name counts as a student column only when every word 
   assert.ok(!GB.compute(st).issues.some(i => i.key.indexOf('namediff') === 0));
 });
 
+/* ---------- custom bonus rules ---------- */
+// Six made-up students. Letters before bonus: A-, B-, F (final 0), F, C-, A. Bonus points: 25, 25, 25, 25, 5, 0.
+const CANVAS6 = [['Student', 'ID'], ['    Points Possible', ''], ['One, S', '1'], ['Two, S', '2'], ['Three, S', '3'], ['Four, S', '4'], ['Five, S', '5'], ['Six, S', '6']];
+function ruleState(rules, combine) {
+  const st = tiny([part('HW', 'hw', 50), part('FINAL', 'final', 50)],
+    [['ID', 'hw', 'final'], ['1', '9', '9'], ['2', '8', '8'], ['3', '8', '0'], ['4', '5', '5'], ['5', '7', '7'], ['6', '10', '10']], CANVAS6);
+  st.scheme.slots.push({ id: 's2', label: 'Handouts', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: null });
+  load(st, 's2', [['ID', 'pts'], ['1', '25'], ['2', '25'], ['3', '25'], ['4', '25'], ['5', '5'], ['6', '0']]);
+  st.scheme.bonus.items = [{ id: 'b1', key: 'HANDOUTS', name: 'Handouts', type: 'lookup', slot: 's2', cols: [], valueHeader: 'pts', distinctHeader: null, scale: 1 }];
+  st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: combine || 'all',
+    rules: rules.map((q, n) => Object.assign({ id: 'r' + (n + 1), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null }, q)) });
+  st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }];
+  st.scheme.acks['eletter:final'] = true;      // "this column takes letters" is not what these tests are about
+  return st;
+}
+const finals = r => r.students.map(x => x.finalLetter);
+
+test('formulas: comparisons, and / or / not, if and rounding are read only where rules allow them', () => {
+  const ev = (src, env) => GB.evalFormula(GB.parseFormula(src, { logic: true }), env || {});
+  assert.strictEqual(ev('3 > 2'), true); assert.strictEqual(ev('2 >= 2'), true); assert.strictEqual(ev('2 < 2'), false); assert.strictEqual(ev('2 <= 2'), true);
+  assert.strictEqual(ev('2 = 2'), true); assert.strictEqual(ev('2 == 2'), true); assert.strictEqual(ev('2 != 2'), false); assert.strictEqual(ev('2 <> 3'), true);
+  assert.strictEqual(ev('0.1 + 0.2 = 0.3'), true, 'float noise does not decide a comparison');
+  assert.strictEqual(ev('1 > 2 or 3 > 2 and 5 > 4'), true); assert.strictEqual(ev('(1 > 2 or 3 > 2) and 4 > 5'), false, 'and binds tighter than or');
+  assert.strictEqual(ev('not 1 > 2'), true); assert.strictEqual(ev('!(1 > 2) && 2 > 1 || 1 > 2'), true); assert.strictEqual(ev('NOT (1 > 2) AND 2 > 1'), true);
+  assert.strictEqual(ev('if(A > 0, B / A, 0)', { A: 0, B: 5 }), 0, 'the unused branch is not worked out');
+  assert.strictEqual(ev('round(2.345, 2)'), 2.35); assert.strictEqual(ev('round(2.5)'), 3); assert.strictEqual(ev('abs(-2) + floor(2.9) + ceil(2.1)'), 7);
+  assert.strictEqual(ev('A > 1 and B > 1', { A: 2, B: null }), null, 'an unknown value makes the test unknown');
+  assert.strictEqual(ev('50% = 0.5'), true);
+  // a grade part's own formula stays arithmetic only, exactly as before
+  ['A > 1', 'A and B', 'if(A, 1, 2)', 'round(A)', 'not A'].forEach(src => assert.throws(() => GB.parseFormula(src), src));
+  assert.deepStrictEqual(GB.formulaVars(GB.parseFormula('and + or + not')), ['and', 'or', 'not'], 'those words are ordinary names outside rules');
+  // mistakes are refused in words
+  assert.throws(() => GB.parseFormula('1 < A < 5', { logic: true }), /Join them with "and"/);
+  assert.throws(() => GB.parseFormula('A > 1 & B > 1', { logic: true }), /Write "and"/);
+  assert.throws(() => GB.parseFormula('if(A > 1, 2)', { logic: true }), /three values/);
+  assert.throws(() => GB.formulaType(GB.parseFormula('A > 1 and B', { logic: true })), /plain number/);
+  assert.throws(() => GB.formulaType(GB.parseFormula('(A > 1) + 2', { logic: true })), /works on numbers/);
+  assert.throws(() => GB.formulaType(GB.parseFormula('(A > 1) = (B > 1)', { logic: true })), /cannot be compared again/);
+  assert.throws(() => GB.parseFormula('not '.repeat(80) + 'A > 1', { logic: true }), /nested too deeply/);
+});
+
+test('custom rule: enough handout points and a final that is not 0 moves the letter up one step', () => {
+  const st = ruleState([{ name: 'Handouts', when: 'HANDOUTS >= 20 and FINAL > 0' }]);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(r.students.map(x => x.letter), ['A-', 'B-', 'F', 'F', 'C-', 'A']);
+  assert.deepStrictEqual(blocksOf(r), ['crule-lowest:0'], 'a student at the lowest letter fits the rule: the page asks');
+  assert.deepStrictEqual(r.issues.find(i => i.key === 'crule-lowest:0').students, [3]);
+  assert.deepStrictEqual(finals(r), ['A', 'B', 'F', 'F', 'C-', 'A'], 'the final of 0 keeps student three out, whatever their handouts');
+  assert.deepStrictEqual(r.ruleStats, [{ fits: 3, used: 3, unknown: 0 }]);
+  st.scheme.bonus.rule.rules[0].lowest = true;
+  r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['A', 'B', 'F', 'D-', 'C-', 'A']);
+  assert.ok(r.ready, JSON.stringify(r.issues.filter(i => i.level !== 'info').map(i => i.key)));
+  assert.deepStrictEqual(r.students.map(x => x.bumped), [true, true, false, true, false, false]);
+  assert.deepStrictEqual(r.students[0].rules, ['r1']);
+  st.scheme.bonus.rule.rules[0].lowest = false;
+  r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['A', 'B', 'F', 'F', 'C-', 'A']);
+  assert.ok(r.ready);
+  const csv = GB.parseDelimited(GB.buildResultsCSV(st, r)).rows;
+  assert.ok(/rule used: Handouts/.test(csv[1][csv[0].indexOf('Notes')]) && !/rule used/.test(csv[3][csv[0].indexOf('Notes')]));
+  assert.deepStrictEqual(GB.ruleText(st.scheme.bonus.rule), ['Handouts: when HANDOUTS >= 20 and FINAL > 0, the letter moves up 1 step(s), except the lowest letter', 'Every rule that fits a student counts.']);
+  assert.deepStrictEqual(GB.parseDelimited(GB.buildCanvasCSV(st, r).csv).rows.slice(2).map(x => x[2]), ['A', 'B', 'F', 'F', 'C-', 'A']);
+});
+
+test('custom rule: a share compared with a plain number, or points written as a percentage, is refused', () => {
+  let st = ruleState([{ when: 'HANDOUTS >= 20 and FINAL > 50', lowest: true }]);
+  let r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), ['crule-when:0']);
+  assert.ok(/Write 50% if you mean 50 percent/.test(r.issues.find(i => i.key === 'crule-when:0').detail));
+  assert.deepStrictEqual(finals(r), ['', '', '', '', '', ''], 'no final letter while a rule cannot be read');
+  st = ruleState([{ when: 'HANDOUTS >= 20%', lowest: true }]);
+  r = GB.compute(st);
+  assert.ok(/Write 20 without the % sign/.test(r.issues.find(i => i.key === 'crule-when:0').detail));
+  st = ruleState([{ when: 'GRADE >= 79.5', lowest: true }]);
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['crule-when:0']);
+  st = ruleState([{ when: '50 < FINAL', lowest: true }]);
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['crule-when:0'], 'either way round');
+  st = ruleState([{ when: 'HANDOUTS >= 20 and FINAL > 50% and GRADE >= 79.5%', lowest: true }]);
+  r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), []);
+  assert.deepStrictEqual(finals(r), ['A', 'B', 'F', 'F', 'C-', 'A']);
+});
+
+test('custom rule: a name that does not exist, an empty rule and a number where a test belongs are all asked about', () => {
+  let r = GB.compute(ruleState([{ when: 'Handouts >= 20' }]));
+  assert.ok(/Did you mean HANDOUTS\? Capital letters matter/.test(r.issues.find(i => i.key === 'crule-when:0').detail));
+  r = GB.compute(ruleState([{ when: 'QUIZ > 0' }]));
+  assert.ok(/Names you can use: HW, FINAL, GRADE, HANDOUTS, BONUS/.test(r.issues.find(i => i.key === 'crule-when:0').detail));
+  r = GB.compute(ruleState([{ when: '  ' }]));
+  assert.ok(/Say when/.test(r.issues.find(i => i.key === 'crule-when:0').title));
+  r = GB.compute(ruleState([{ when: 'HANDOUTS + 1' }]));
+  assert.ok(/gives a number, not a yes or a no/.test(r.issues.find(i => i.key === 'crule-when:0').detail));
+  r = GB.compute(ruleState([{ when: 'GRADE_WITH_BONUS > 50%' }]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-when:0'], 'a bonus rule cannot depend on its own result');
+  r = GB.compute(ruleState([]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-none']);
+  for (const steps of [0, 1.5, '', null, 'two', -1]) assert.deepStrictEqual(blocksOf(GB.compute(ruleState([{ when: 'BONUS > 20', steps }]))), ['crule-steps:0'], String(steps));
+  r = GB.compute(ruleState([{ when: 'BONUS > 20', then: 'sideways' }]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-then:0']);
+  r = GB.compute(ruleState([{ when: 'BONUS > 20', then: 'atleast', letter: 'Z' }]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-letter:0']);
+  r = GB.compute(ruleState([{ when: 'HW / FINAL > 1', lowest: true }]));
+  assert.deepStrictEqual(blocksOf(r), ['crule-eval:0'], 'a final of 0 divides by zero for one student');
+  assert.ok(/division by zero \(first seen for Three, S\)/.test(r.issues.find(i => i.key === 'crule-eval:0').detail));
+  assert.strictEqual(r.students[2].finalLetter, '');
+});
+
+test('custom rule: short names that cannot work in a rule are refused', () => {
+  const tryKey = key => { const st = ruleState([{ when: 'BONUS > 20', lowest: true }]); st.scheme.bonus.items[0].key = key; return GB.compute(st); };
+  assert.deepStrictEqual(blocksOf(tryKey('FINAL')), ['cname:0'], 'the name of a graded part');
+  assert.deepStrictEqual(blocksOf(tryKey('and')), ['cname:0']);
+  assert.deepStrictEqual(blocksOf(tryKey('BONUS')), ['cname:0']);
+  assert.deepStrictEqual(blocksOf(tryKey('hand outs')), ['cname:0']);
+  assert.deepStrictEqual(blocksOf(tryKey('constructor')), ['cname:0']);
+  assert.deepStrictEqual(blocksOf(tryKey('')), [], 'no short name: the source goes by b1');
+  const st = ruleState([{ when: 'b1 >= 20 and FINAL > 0', lowest: true }]);
+  st.scheme.bonus.items[0].key = '';
+  assert.deepStrictEqual(finals(GB.compute(st)), ['A', 'B', 'F', 'D-', 'C-', 'A']);
+  // a part called IF would be read as the function: asked about, only when custom rules are on
+  const st2 = ruleState([{ when: 'BONUS > 20', lowest: true }]);
+  st2.scheme.components[0].id = 'Not';
+  assert.ok(blocksOf(GB.compute(st2)).indexOf('cname:0') >= 0);
+  st2.scheme.bonus.rule.mode = 'none'; st2.scheme.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  assert.deepStrictEqual(blocksOf(GB.compute(st2)), []);
+});
+
+test('custom rules: every rule that fits counts, or only the first one', () => {
+  const tiers = [{ when: 'HANDOUTS >= 20', steps: 2, lowest: true }, { when: 'HANDOUTS >= 5', steps: 1, lowest: true }];
+  let st = ruleState(tiers, 'all');
+  let r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['A', 'A-', 'D+', 'D+', 'C', 'A'], 'three steps for the first four, one for the fifth');
+  st = ruleState(tiers, 'first');
+  r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['A', 'B+', 'D', 'D', 'C', 'A'], 'two steps for the first four, one for the fifth');
+  assert.deepStrictEqual(r.ruleStats, [{ fits: 4, used: 4, unknown: 0 }, { fits: 5, used: 1, unknown: 0 }]);
+  // the same tiers the other way round: the second rule can never be used, and the page says so
+  st = ruleState([tiers[1], tiers[0]], 'first');
+  r = GB.compute(st);
+  assert.deepStrictEqual(warnsOf(r), ['crule-shadow:r2']);
+  assert.ok(!r.ready);
+  yes(st, 'crule-shadow:r2');
+  assert.ok(GB.compute(st).ready);
+  st.scheme.bonus.rule.combine = 'sometimes';
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['crule-combine']);
+});
+
+test('custom rules: percentage points from a formula, and the columns that may carry the result', () => {
+  const st = ruleState([{ when: 'FINAL > 0', then: 'points', amount: 'min(BONUS / 10, 2)' }]);
+  st.scheme.export = [{ name: 'With bonus', kind: 'finalPercent', outOf: 100, isNew: true }, { name: 'Final', kind: 'finalLetter', isNew: true }];
+  let r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), []);
+  [92, 82, 40, 52, 70.5, 100].forEach((p, i) => close(r.students[i].finalPercent, p, 'student ' + (i + 1)));
+  assert.deepStrictEqual(finals(r), ['A-', 'B-', 'F', 'F', 'C-', 'A']);
+  assert.strictEqual(GB.bonusAddsPercent(st.scheme.bonus.rule), true);
+  // a column that would get the grade without the bonus has to be confirmed, as with the built-in rule
+  st.scheme.export = [{ name: 'Grade', kind: 'percent', outOf: 100, isNew: true }];
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['ebefore:grade']);
+  // a rule that only moves letters does not produce a grade with bonus
+  st.scheme.bonus.rule.rules[0] = Object.assign(st.scheme.bonus.rule.rules[0], { then: 'up', steps: 1, lowest: true });
+  st.scheme.export = [{ name: 'With bonus', kind: 'finalPercent', outOf: 100, isNew: true }];
+  assert.deepStrictEqual(blocksOf(GB.compute(st)), ['ekind:0']);
+  // amounts that are wrong or surprising
+  const amt = amount => GB.compute(ruleState([{ when: 'FINAL > 0', then: 'points', amount }]));
+  assert.deepStrictEqual(blocksOf(amt('')), ['crule-amount:0']);
+  assert.deepStrictEqual(blocksOf(amt('BONUS > 2')), ['crule-amount:0']);
+  assert.deepStrictEqual(warnsOf(amt('2%')), ['crule-pct:r1'], '2% of a percentage point is almost never meant');
+  assert.deepStrictEqual(warnsOf(amt('BONUS - 10')), ['crule-neg:r1'], 'a negative amount lowers grades');
+  assert.deepStrictEqual(amt('BONUS - 10').issues.find(i => i.key === 'crule-neg:r1').students, [4, 5]);
+});
+
+test('custom rules: "at least" and "at most" a letter, and the cap wins', () => {
+  const st = ruleState([{ when: 'FINAL >= 90%', then: 'atleast', letter: 'A' }, { when: 'HANDOUTS < 10', then: 'atmost', letter: 'D' }]);
+  const r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), []);
+  assert.deepStrictEqual(finals(r), ['A', 'B-', 'F', 'F', 'D', 'D'], 'one is lifted to A; five and six are capped at D; an F is not raised by a cap');
+  assert.deepStrictEqual(r.students.map(x => x.lowered), [false, false, false, false, true, true]);
+  assert.deepStrictEqual(warnsOf(r), ['crule-clash'], 'student six fits both, and they disagree');
+  assert.deepStrictEqual(r.issues.find(i => i.key === 'crule-clash').students, [5]);
+  assert.strictEqual(r.stats.lowered, 2);
+  const csv = GB.parseDelimited(GB.buildResultsCSV(st, r)).rows;
+  assert.ok(/letter lowered by a rule/.test(csv[6][csv[0].indexOf('Notes')]));
+  // the order of the rules does not change the outcome
+  const st2 = ruleState([{ when: 'HANDOUTS < 10', then: 'atmost', letter: 'D' }, { when: 'FINAL >= 90%', then: 'atleast', letter: 'A' }]);
+  assert.deepStrictEqual(finals(GB.compute(st2)), finals(r));
+});
+
+test('custom rules: a rule that fits everyone or nobody must be confirmed, and the yes is for that rule only', () => {
+  let st = ruleState([{ when: 'BONUS >= 0', lowest: true }]);
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-all:r1']);
+  yes(st, 'crule-all:r1');
+  assert.ok(GB.compute(st).ready);
+  st.scheme.bonus.rule.rules[0].steps = 2;
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-all:r1'], 'a different rule is a different question');
+  st = ruleState([{ when: 'BONUS > 250' }]);
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-nobody:r1']);
+  yes(st, 'crule-nobody:r1');
+  assert.ok(GB.compute(st).ready);
+  GB.dropAnswersFor(st.scheme, 's2');
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-nobody:r1'], 'a new file means the class is asked about again');
+  // the Canvas test student does not decide whether a rule fits everyone
+  st = ruleState([{ when: 'BONUS >= 5', lowest: true }]);
+  st.roster.students[5].isTest = true;
+  assert.ok(warnsOf(GB.compute(st)).indexOf('crule-all:r1') >= 0);
+});
+
+test('custom rules: nothing is decided while a value a rule needs is not known', () => {
+  let st = ruleState([{ when: 'HANDOUTS >= 20 and FINAL > 0', lowest: true }]);
+  delete st.files.s2;
+  st.scheme.slots[1].absentPolicy = 'pending';
+  let r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['', '', '', '', '', '']);
+  assert.ok(!r.ready && r.columns[0].pending, 'the final letter waits for the file that is not done yet');
+  // one unreadable bonus cell: that student is unknown, the others are worked out
+  st = ruleState([{ when: 'HANDOUTS >= 20 and FINAL > 0', lowest: true }]);
+  load(st, 's2', [['ID', 'pts'], ['1', '25'], ['2', 'lots'], ['3', '25'], ['4', '25'], ['5', '5'], ['6', '0']]);
+  r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['A', '', 'F', 'D-', 'C-', 'A']);
+  assert.ok(!r.ready);
+  assert.strictEqual(r.ruleStats[0].unknown, 1);
+  // a rule on a part with no weight waits for that part's file too
+  st = ruleState([{ when: 'QUIZ >= 50%', lowest: true }]);
+  st.scheme.slots.push({ id: 's3', label: 'Quiz', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: 'pending' });
+  st.scheme.components.push({ id: 'QUIZ', name: 'Quiz', type: 'columns', slot: 's3', cols: [{ h: 'q', max: 10 }], weight: 0, drop: 0, denom: null });
+  r = GB.compute(st);
+  assert.deepStrictEqual(finals(r), ['', '', '', '', '', '']);
+  assert.ok(r.columns[0].pending, 'marked as not done yet, not as broken');
+});
+
+test('custom rules: the same rule as the built-in one gives the same letters for the whole sample class', () => {
+  const a = readySample();
+  const b = readySample();
+  b.st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: 'all',
+    rules: [{ id: 'r1', name: '', when: 'BONUS > 30', then: 'up', steps: 1, amount: '', letter: '', lowest: true }] });
+  yesAll(b.st);
+  const rb = GB.compute(b.st);
+  assert.ok(rb.ready, JSON.stringify(rb.issues.filter(i => i.level !== 'info').map(i => i.key)));
+  assert.deepStrictEqual(rb.students.map(x => x.finalLetter), a.res.students.map(x => x.finalLetter));
+  assert.ok(rb.students.some(x => x.bumped));
+  assert.strictEqual(GB.buildCanvasCSV(b.st, rb).csv, GB.buildCanvasCSV(a.st, a.res).csv, 'and the same Canvas file, byte for byte');
+});
+
+test('custom rules and exports survive Save setup and Save work, and an unknown effect is asked about', () => {
+  const st = ruleState([{ name: 'Handouts', when: 'HANDOUTS >= 20 and FINAL > 0', lowest: false }]);
+  st.scheme.reports = [GB.newReport(st.scheme, 'x1')];
+  const before = finals(GB.compute(st));
+  const setup = GB.readSetup(JSON.parse(JSON.stringify(GB.packSetup(st.scheme))));
+  assert.deepStrictEqual(setup.notes, []);
+  assert.deepStrictEqual(setup.scheme.bonus.rule.rules, st.scheme.bonus.rule.rules);
+  assert.strictEqual(setup.scheme.bonus.rule.combine, 'all');
+  assert.strictEqual(setup.scheme.bonus.items[0].key, 'HANDOUTS');
+  assert.deepStrictEqual(setup.scheme.reports, st.scheme.reports);
+  st.scheme = GB.readSetup(JSON.parse(JSON.stringify(st.scheme)), { keepAnswers: true }).scheme;
+  assert.deepStrictEqual(finals(GB.compute(st)), before);
+  // a setup from before these features opens with no rules, no exports and no short names
+  const old = GB.readSetup(JSON.parse(JSON.stringify(Object.assign(GB.packSetup(GB.templateScheme()), { reports: undefined })))).scheme;
+  assert.deepStrictEqual([old.bonus.rule.rules, old.bonus.rule.combine, old.reports, old.bonus.items[0].key], [[], 'all', [], '']);
+  // things a later version might write
+  const odd = JSON.parse(JSON.stringify(GB.packSetup(st.scheme)));
+  odd.bonus.rule.rules[0].then = 'double';
+  odd.bonus.rule.rules.push({ id: 'r1', when: 'BONUS > 1', then: 'up' }, { when: 7 });
+  odd.reports[0].columns[0].kind = 'photo'; odd.reports[0].rows = 'alumni'; odd.reports[0].sortBy = 99;
+  const got = GB.readSetup(odd);
+  assert.strictEqual(got.notes.length, 2);
+  assert.deepStrictEqual(got.scheme.bonus.rule.rules.map(q => [q.id, q.then]), [['r1', ''], ['r2', 'up'], ['r3', '']], 'ids are made unique, and nothing is guessed');
+  assert.deepStrictEqual([got.scheme.reports[0].columns[0].kind, got.scheme.reports[0].rows, got.scheme.reports[0].sortBy], ['', '', null]);
+  st.scheme = got.scheme;
+  assert.ok(blocksOf(GB.compute(st)).indexOf('crule-then:0') >= 0);
+  assert.ok(GB.buildReport(st, GB.compute(st), st.scheme.reports[0]).errors.length >= 2);
+});
+
+/* ---------- custom exports ---------- */
+const col = (kind, extra) => Object.assign({ kind, ref: '', col: '', title: '', formula: '', text: '', as: 'number' }, extra);
+function reportState() {
+  const st = ruleState([{ name: 'Handouts', when: 'HANDOUTS >= 20 and FINAL > 0', lowest: true }]);
+  return { st, res: GB.compute(st) };
+}
+
+test('custom export: the columns you choose, in your order, with numbers as numbers', () => {
+  const { st, res } = reportState();
+  const rep = { id: 'x1', name: 'Mine', rows: 'upload', when: '', sortBy: null, desc: false, decimals: 2, columns: [
+    col('name', { title: 'Who' }), col('sisLoginId', { title: 'Login' }), col('part', { ref: 'HW', title: 'HW %' }), col('partPoints', { ref: 'FINAL', title: 'Final pts' }),
+    col('partOutOf', { ref: 'FINAL', title: 'Final max' }), col('score', { ref: 'HW', col: 'hw', title: 'hw raw' }), col('grade', { title: 'Grade' }), col('letter', { title: 'Before' }),
+    col('bonusItem', { ref: 'b1', title: 'Handouts' }), col('bonus', { title: 'Bonus' }), col('gradeBonus', { title: 'With bonus' }), col('finalLetter', { title: 'Final' }),
+    col('rules', { title: 'Rules' }), col('inUpload', { title: 'In' }), col('status', { title: 'Status' }), col('text', { title: 'Term', text: 'Fall' }),
+    col('formula', { title: 'Passed final', formula: 'FINAL >= 60% and HW > 0' }), col('formula', { title: 'Best', formula: 'max(HW, FINAL)', as: 'percent' }),
+    col('formula', { title: 'Gain', formula: 'round((GRADE_WITH_BONUS - GRADE) * 100, 1) + BONUS / 100' })] };
+  const b = GB.buildReport(st, res, rep);
+  assert.deepStrictEqual(b.errors, []);
+  assert.strictEqual(b.count, 6);
+  assert.deepStrictEqual(b.head.slice(0, 4), ['Who', 'Login', 'HW %', 'Final pts']);
+  assert.deepStrictEqual(b.rows[0], ['One, S', '', '90', '9', '10', '9', '90', 'A-', '25', '25', '90', 'A', 'Handouts', 'yes', 'final', 'Fall', 'yes', '90', '0.25']);
+  assert.deepStrictEqual(b.rows[2].slice(16), ['no', '80', '0.25']);
+  assert.deepStrictEqual(b.typed[0].slice(2, 7), [90, 9, 10, 9, 90], 'Excel gets numbers');
+  assert.strictEqual(b.typed[0][7], 'A-');
+  const csv = GB.parseDelimited(GB.reportCSV(b)).rows;
+  assert.deepStrictEqual(csv[0], b.head); assert.deepStrictEqual(csv[6], b.rows[5]);
+  const zip = GB.buildXlsx(GB.reportSheets(b));
+  assert.ok(zip.length > 500 && zip[0] === 0x50 && zip[1] === 0x4b);
+  // the standard columns are a ready-made start
+  const std = GB.buildReport(st, res, GB.newReport(st.scheme, 'x2'));
+  assert.deepStrictEqual(std.errors, []);
+  assert.deepStrictEqual(std.head, ['Student name', 'SIS Login ID', 'Section', 'HW (%)', 'FINAL (%)', 'Course grade (%)', 'Letter before bonus', 'Bonus: Handouts', 'Total bonus', 'Course grade with bonus (%)', 'Final letter', 'Notes']);
+});
+
+test('custom export: which students, and in what order', () => {
+  const { st, res } = reportState();
+  const rep = { id: 'x1', name: '', rows: 'when', when: 'GRADE >= 70% and HANDOUTS > 0', sortBy: 1, desc: true, decimals: 1, columns: [col('name', { title: 'Who' }), col('grade', { title: 'Grade' })] };
+  let b = GB.buildReport(st, res, rep);
+  assert.deepStrictEqual(b.rows, [['One, S', '90'], ['Two, S', '80'], ['Five, S', '70']]);
+  rep.desc = false;
+  assert.deepStrictEqual(GB.buildReport(st, res, rep).rows.map(r => r[0]), ['Five, S', 'Two, S', 'One, S']);
+  rep.rows = 'changed'; rep.sortBy = 0;
+  assert.deepStrictEqual(GB.buildReport(st, res, rep).rows.map(r => r[0]), ['Four, S', 'One, S', 'Two, S']);
+  st.excluded[1] = true;
+  const res2 = GB.compute(st);
+  rep.rows = 'out'; rep.sortBy = null;
+  assert.deepStrictEqual(GB.buildReport(st, res2, rep).rows, [['Two, S', '']]);
+  rep.rows = 'upload';
+  assert.strictEqual(GB.buildReport(st, res2, rep).count, 5);
+  rep.rows = 'all';
+  assert.strictEqual(GB.buildReport(st, res2, rep).count, 6);
+  // numbers sort as numbers, and empty cells go last in both directions
+  rep.sortBy = 1; rep.desc = true;
+  assert.deepStrictEqual(GB.buildReport(st, res2, rep).rows.map(r => r[1]), ['100', '90', '70', '50', '40', '']);
+  rep.desc = false;
+  assert.deepStrictEqual(GB.buildReport(st, res2, rep).rows.map(r => r[1]), ['40', '50', '70', '90', '100', '']);
+  // a student the condition cannot be decided for is left out and counted
+  load(st, 's2', [['ID', 'pts'], ['1', '25'], ['2', '25'], ['3', 'lots'], ['4', '25'], ['5', '5'], ['6', '0']]);
+  delete st.excluded[1];
+  rep.rows = 'when'; rep.when = 'BONUS >= 0';
+  b = GB.buildReport(st, GB.compute(st), rep);
+  assert.deepStrictEqual([b.count, b.skipped], [5, 1]);
+});
+
+test('custom export: anything that cannot be read stops the file instead of writing blanks', () => {
+  const { st, res } = reportState();
+  const errs = (columns, extra) => GB.buildReport(st, res, Object.assign({ id: 'x1', name: '', rows: 'upload', when: '', sortBy: null, desc: false, decimals: 2, columns }, extra)).errors.map(e => e.msg);
+  assert.ok(/no title/.test(errs([col('name')])[0]));
+  assert.ok(/both titled "a"/.test(errs([col('name', { title: 'A' }), col('grade', { title: 'a' })])[0]));
+  assert.ok(/at least one column/.test(errs([])[0]));
+  assert.ok(/no longer exists/.test(errs([col('part', { ref: 'QUIZ', title: 'Q' })])[0]));
+  assert.ok(/no longer uses/.test(errs([col('score', { ref: 'HW', col: 'hw9', title: 'Q' })])[0]));
+  assert.ok(/bonus source that no longer exists/.test(errs([col('bonusItem', { ref: 'b9', title: 'Q' })])[0]));
+  assert.ok(/Choose what goes in "Q"/.test(errs([col('', { title: 'Q' })])[0]));
+  assert.ok(/Write 50% if you mean 50 percent/.test(errs([col('formula', { title: 'Q', formula: 'FINAL > 50' })])[0]));
+  assert.ok(/It is empty/.test(errs([col('formula', { title: 'Q' })])[0]));
+  assert.ok(/division by zero/.test(errs([col('formula', { title: 'Q', formula: 'HW / FINAL' })])[0]));
+  assert.ok(/Decimal places/.test(errs([col('name', { title: 'A' })], { decimals: 9 })[0]));
+  assert.ok(/which students/.test(errs([col('name', { title: 'A' })], { rows: '' })[0]));
+  assert.ok(/condition for which students/.test(errs([col('name', { title: 'A' })], { rows: 'when', when: 'BONUS' })[0]));
+  assert.ok(/sort by/.test(errs([col('name', { title: 'A' })], { sortBy: 3 })[0]));
+  assert.deepStrictEqual(GB.buildReport(st, res, { rows: 'upload', decimals: 2, columns: [col('name')] }).rows, [], 'no rows while there is an error');
+  // text a spreadsheet would run is written as text
+  st.roster.students[0].name = '=HYPERLINK("x")';
+  const b = GB.buildReport(st, GB.compute(st), { rows: 'all', decimals: 2, columns: [col('name', { title: '+Who' }), col('text', { title: 'T', text: '@x' })] });
+  assert.deepStrictEqual(GB.parseDelimited(GB.reportCSV(b)).rows.slice(0, 2), [["'+Who", 'T'], ["'=HYPERLINK(\"x\")", "'@x"]]);
+});
+
+test('custom export: a grade just under a cutoff is never written as the cutoff, and partial results leave blanks', () => {
+  const st = tiny([part('HW', 'hw', 100, 100000)], [['ID', 'hw'], ['1', '92996'], ['2', '50000']]);
+  const rep = { rows: 'upload', decimals: 2, columns: [col('grade', { title: 'G' }), col('letter', { title: 'L' }), col('formula', { title: 'F', formula: 'GRADE * 100' })] };
+  assert.deepStrictEqual(GB.buildReport(st, GB.compute(st), rep).rows[0], ['92.99', 'A-', '93'], 'the grade column follows the same rule as the Canvas file');
+  delete st.files.s1;
+  st.scheme.slots[0].absentPolicy = 'pending';
+  const b = GB.buildReport(st, GB.compute(st), rep);
+  assert.deepStrictEqual(b.errors, []);
+  assert.deepStrictEqual(b.rows, [['', '', ''], ['', '', '']]);
+});
+
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');

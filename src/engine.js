@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.6.0';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.0';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -464,8 +464,17 @@
   /* ================= formulas ================= */
 
   const FUNCS = { max: 1, min: 1, avg: 1, average: 1, mean: 1, sum: 1 };
+  // Only in bonus rules and custom export columns (opts.logic). The number is how many values each one takes.
+  const LOGIC_FUNCS = { if: [3, 3], abs: [1, 1], floor: [1, 1], ceil: [1, 1], round: [1, 2] };
+  const LOGIC_WORDS = { and: 1, or: 1, not: 1 };
+  const CMP_OPS = { '>=': '>=', '<=': '<=', '!=': '!=', '<>': '!=', '==': '=', '>': '>', '<': '<', '=': '=' };
 
-  GB.parseFormula = function (src) {
+  /**
+   * Read a formula. A grade part's formula is arithmetic only. With opts.logic (bonus rules, custom export columns)
+   * it can also compare (> >= < <= = !=), join tests with and / or / not, and use if, abs, round, floor, ceil.
+   */
+  GB.parseFormula = function (src, opts) {
+    const logic = !!(opts && opts.logic);
     const toks = [];
     const s = String(src == null ? '' : src);
     if (s.length > 500) throw new Error('The formula is too long (500 characters at most)');
@@ -475,15 +484,49 @@
       const ch = s[i];
       if (/\s/.test(ch)) { i++; continue; }
       let m = /^(\d+\.?\d*|\.\d+)/.exec(s.slice(i));
-      if (m) { toks.push({ t: 'num', v: Number(m[1]) }); i += m[1].length; if (s[i] === '%') { toks[toks.length - 1].v /= 100; i++; } continue; }
+      if (m) { toks.push({ t: 'num', v: Number(m[1]) }); i += m[1].length; if (s[i] === '%') { toks[toks.length - 1].v /= 100; toks[toks.length - 1].pct = true; i++; } continue; }
       m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i));
-      if (m) { toks.push({ t: 'id', v: m[0] }); i += m[0].length; continue; }
+      if (m) {
+        if (logic && LOGIC_WORDS[m[0].toLowerCase()] === 1) toks.push({ t: m[0].toLowerCase() }); else toks.push({ t: 'id', v: m[0] });
+        i += m[0].length; continue;
+      }
       if ('+-*/(),'.indexOf(ch) >= 0) { toks.push({ t: ch }); i++; continue; }
+      if (logic) {
+        const two = s.substr(i, 2);
+        if (two === '&&') { toks.push({ t: 'and' }); i += 2; continue; }
+        if (two === '||') { toks.push({ t: 'or' }); i += 2; continue; }
+        if (CMP_OPS[two]) { toks.push({ t: 'cmp', v: CMP_OPS[two] }); i += 2; continue; }
+        if (CMP_OPS[ch]) { toks.push({ t: 'cmp', v: CMP_OPS[ch] }); i++; continue; }
+        if (ch === '!') { toks.push({ t: 'not' }); i++; continue; }
+        if (ch === '&' || ch === '|') throw new Error('Write "' + (ch === '&' ? 'and' : 'or') + '" instead of "' + ch + '"');
+      }
       throw new Error('Unexpected character "' + ch + '"');
     }
     if (!toks.length) throw new Error('The formula is empty');
     let p = 0;
     const peek = () => toks[p], next = () => toks[p++];
+    const top = () => (logic ? orExpr() : expr());
+    function orExpr() {
+      let a = andExpr();
+      while (peek() && peek().t === 'or') { next(); a = { t: 'or', a, b: andExpr() }; }
+      return a;
+    }
+    function andExpr() {
+      let a = notExpr();
+      while (peek() && peek().t === 'and') { next(); a = { t: 'and', a, b: notExpr() }; }
+      return a;
+    }
+    function notExpr() {
+      if (peek() && peek().t === 'not') { deeper(); next(); const r = { t: 'not', a: notExpr() }; depth--; return r; }
+      return cmpExpr();
+    }
+    function cmpExpr() {
+      const a = expr();
+      if (!peek() || peek().t !== 'cmp') return a;
+      const op = next().v, b = expr();
+      if (peek() && peek().t === 'cmp') throw new Error('Two comparisons in a row. Join them with "and", for example A > 1 and A < 5');
+      return { t: 'cmp', op, a, b };
+    }
     function expr() {
       let a = term();
       while (peek() && (peek().t === '+' || peek().t === '-')) { const op = next().t; a = { t: 'bin', op, a, b: term() }; }
@@ -507,28 +550,31 @@
       const k = next();
       if (!k) throw new Error('The formula ends too early');
       if (k.t === 'num') return k;
-      if (k.t === '(') { const e = expr(); if (!peek() || next().t !== ')') throw new Error('Missing ")"'); return e; }
+      if (k.t === '(') { const e = top(); if (!peek() || next().t !== ')') throw new Error('Missing ")"'); return e; }
       if (k.t === 'id') {
         if (peek() && peek().t === '(') {
           next();
           const fn = k.v.toLowerCase();
-          if (!FUNCS[fn]) throw new Error('Unknown function "' + k.v + '" (use max, min, avg or sum)');
+          const extra = logic && Object.prototype.hasOwnProperty.call(LOGIC_FUNCS, fn) ? LOGIC_FUNCS[fn] : null;
+          if (!FUNCS[fn] && !extra) throw new Error('Unknown function "' + k.v + '" (use max, min, avg or sum' + (logic ? ', or if, abs, round, floor, ceil' : '') + ')');
           const args = [];
           if (peek() && peek().t === ')') throw new Error(k.v + '() needs at least one value');
           for (;;) {
-            args.push(expr());
+            args.push(top());
             const d = next();
             if (!d) throw new Error('Missing ")"');
             if (d.t === ')') break;
             if (d.t !== ',') throw new Error('Expected "," or ")"');
           }
+          if (extra && (args.length < extra[0] || args.length > extra[1]))
+            throw new Error(fn === 'if' ? 'if() takes three values: a test, the result when it holds, and the result when it does not' : fn + '() takes ' + (extra[0] === extra[1] ? 'one value' : 'one or two values'));
           return { t: 'call', fn, args };
         }
         return { t: 'var', name: k.v };
       }
-      throw new Error('Unexpected "' + k.t + '"');
+      throw new Error(k.t === 'cmp' ? 'Unexpected "' + k.v + '"' : 'Unexpected "' + k.t + '"');
     }
-    const ast = expr();
+    const ast = top();
     if (p < toks.length) throw new Error('Unexpected "' + (toks[p].v != null ? toks[p].v : toks[p].t) + '"');
     return ast;
   };
@@ -536,18 +582,120 @@
   GB.formulaVars = function (ast, out) {
     out = out || [];
     if (ast.t === 'var') { if (out.indexOf(ast.name) < 0) out.push(ast.name); }
-    else if (ast.t === 'bin') { GB.formulaVars(ast.a, out); GB.formulaVars(ast.b, out); }
-    else if (ast.t === 'neg') GB.formulaVars(ast.a, out);
+    else if (ast.t === 'bin' || ast.t === 'cmp' || ast.t === 'and' || ast.t === 'or') { GB.formulaVars(ast.a, out); GB.formulaVars(ast.b, out); }
+    else if (ast.t === 'neg' || ast.t === 'not') GB.formulaVars(ast.a, out);
     else if (ast.t === 'call') ast.args.forEach(a => GB.formulaVars(a, out));
     return out;
   };
 
-  /** Returns a number, or null when any value it needs is unknown. Throws on division by zero. */
+  /**
+   * What a formula gives: 'num' or 'bool' (a yes/no test). Throws a plain-language Error when numbers and tests are
+   * mixed up, for example "A > 1 and B" or "(A > 1) + 2".
+   */
+  GB.formulaType = function (ast) {
+    const T = GB.formulaType;
+    const num = (x, what) => { if (T(x) !== 'num') throw new Error(what + ' works on numbers, not on a yes/no test'); };
+    const bool = (x, what) => { if (T(x) !== 'bool') throw new Error('"' + what + '" joins yes/no tests such as A > 1. One side of it is a plain number'); };
+    switch (ast.t) {
+      case 'num': case 'var': return 'num';
+      case 'neg': num(ast.a, 'A minus sign'); return 'num';
+      case 'bin': num(ast.a, '"' + ast.op + '"'); num(ast.b, '"' + ast.op + '"'); return 'num';
+      case 'cmp':
+        if (T(ast.a) !== 'num' || T(ast.b) !== 'num') throw new Error('A comparison cannot be compared again. Join two comparisons with "and", for example A > 1 and A < 5');
+        return 'bool';
+      case 'and': case 'or': bool(ast.a, ast.t); bool(ast.b, ast.t); return 'bool';
+      case 'not': bool(ast.a, 'not'); return 'bool';
+      case 'call': {
+        if (ast.fn === 'if') {
+          if (T(ast.args[0]) !== 'bool') throw new Error('The first value of if() must be a yes/no test such as A > 1');
+          const a = T(ast.args[1]), b = T(ast.args[2]);
+          if (a !== b) throw new Error('The two results of if() must both be numbers or both be yes/no tests');
+          return a;
+        }
+        ast.args.forEach(a => num(a, ast.fn + '()'));
+        return 'num';
+      }
+    }
+    throw new Error('The formula cannot be read');
+  };
+
+  /**
+   * The mistake of comparing a share with a plain number. Parts and the course grade are shares (50% = 0.5), bonus
+   * sources are points. "FINAL > 50" can never hold and "HANDOUTS >= 20%" means a fifth of a point, so both are
+   * reported. kindOf(name) gives 'share' or 'points'. Returns a list of plain-language messages.
+   */
+  GB.formulaUnitProblems = function (ast, kindOf) {
+    const out = [];
+    const lit = x => (x.t === 'num' ? x : x.t === 'neg' && x.a.t === 'num' ? x.a : null);
+    const walk = x => {
+      if (!x) return;
+      if (x.t === 'cmp') {
+        [[x.a, x.b], [x.b, x.a]].forEach(([v, n]) => {
+          const k = lit(n);
+          if (v.t !== 'var' || !k) return;
+          const kind = kindOf(v.name);
+          if (kind === 'share' && !k.pct && Math.abs(k.v) > 1)
+            out.push(v.name + ' is a share from 0% to 100%, so it is never compared with ' + k.v + '. Write ' + k.v + '% if you mean ' + k.v + ' percent');
+          if (kind === 'points' && k.pct)
+            out.push(v.name + ' is a number of points, not a percentage. Write ' + GB.fmt(k.v * 100, 6) + ' without the % sign');
+        });
+      }
+      if (x.a) walk(x.a);
+      if (x.b) walk(x.b);
+      if (x.args) x.args.forEach(walk);
+    };
+    walk(ast);
+    return out;
+  };
+
+  /**
+   * Read a rule or export formula and check it completely: it parses, numbers and tests are not mixed up, every
+   * name exists, and no share is compared with a plain number. want = 'bool', 'num' or 'any'.
+   * Returns { ast, vars, type }. Throws a plain-language Error otherwise.
+   */
+  GB.checkFormula = function (src, want, names) {
+    if (String(src == null ? '' : src).trim() === '') throw new Error('It is empty');
+    const ast = GB.parseFormula(src, { logic: true });
+    const type = GB.formulaType(ast);
+    if (want === 'bool' && type !== 'bool') throw new Error('This gives a number, not a yes or a no. Compare it with something, for example ' + String(src).trim().slice(0, 30) + ' > 0');
+    if (want === 'num' && type !== 'num') throw new Error('This is a yes/no test, not a number');
+    const kindOf = dict();
+    names.forEach(x => { kindOf[x.name] = x.kind; });
+    const vars = GB.formulaVars(ast);
+    const unknown = vars.filter(v => !kindOf[v]);
+    if (unknown.length) {
+      const near = names.find(x => x.name.toLowerCase() === unknown[0].toLowerCase());
+      throw new Error('Nothing is called "' + unknown[0] + '"' + (near ? '. Did you mean ' + near.name + '? Capital letters matter' : '') + '. Names you can use: ' + names.map(x => x.name).join(', '));
+    }
+    const units = GB.formulaUnitProblems(ast, v => kindOf[v]);
+    if (units.length) throw new Error(units[0]);
+    return { ast, vars, type };
+  };
+
+  /** Returns a number (or true/false for a test), or null when any value it needs is unknown. Throws on division by zero. */
   GB.evalFormula = function (ast, env) {
     switch (ast.t) {
       case 'num': return ast.v;
       case 'var': return env[ast.name];
       case 'neg': { const a = GB.evalFormula(ast.a, env); return a == null ? null : -a; }
+      case 'cmp': {
+        const a = GB.evalFormula(ast.a, env), b = GB.evalFormula(ast.b, env);
+        if (a == null || b == null) return null;
+        switch (ast.op) {
+          case '>': return a > b + EPS;
+          case '>=': return a + EPS >= b;
+          case '<': return a + EPS < b;
+          case '<=': return a <= b + EPS;
+          case '=': return Math.abs(a - b) <= EPS;
+          default: return Math.abs(a - b) > EPS;
+        }
+      }
+      case 'and': case 'or': {
+        const a = GB.evalFormula(ast.a, env), b = GB.evalFormula(ast.b, env);
+        if (a == null || b == null) return null;
+        return ast.t === 'and' ? a && b : a || b;
+      }
+      case 'not': { const a = GB.evalFormula(ast.a, env); return a == null ? null : !a; }
       case 'bin': {
         const a = GB.evalFormula(ast.a, env), b = GB.evalFormula(ast.b, env);
         if (a == null || b == null) return null;
@@ -558,8 +706,20 @@
         return a / b;
       }
       case 'call': {
+        if (ast.fn === 'if') {      // only the branch that is used is worked out, so if(B > 0, A / B, 0) never divides by zero
+          const c = GB.evalFormula(ast.args[0], env);
+          return c == null ? null : GB.evalFormula(ast.args[c ? 1 : 2], env);
+        }
         const v = ast.args.map(a => GB.evalFormula(a, env));
         if (v.some(x => x == null)) return null;
+        if (ast.fn === 'abs') return Math.abs(v[0]);
+        if (ast.fn === 'floor') return Math.floor(v[0] + EPS);
+        if (ast.fn === 'ceil') return Math.ceil(v[0] - EPS);
+        if (ast.fn === 'round') {
+          const d = v.length > 1 ? v[1] : 0;
+          if (!Number.isInteger(d) || d < 0 || d > 6) throw new Error('round() needs a whole number of decimal places from 0 to 6');
+          return Number(GB.fmt(v[0], d));
+        }
         if (ast.fn === 'max') return Math.max.apply(null, v);
         if (ast.fn === 'min') return Math.min.apply(null, v);
         const sum = v.reduce((p, c) => p + c, 0);
@@ -581,10 +741,74 @@
       v: 1, name: 'My grading setup',
       slots: [{ id: 's1', label: 'Gradescope scores', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null }],
       components: [],
-      bonus: { items: [], rule: { mode: 'none', op: '>', threshold: null, steps: 1, bumpLowest: null, pointsPer: null, cap: null } },
+      bonus: { items: [], rule: { mode: 'none', op: '>', threshold: null, steps: 1, bumpLowest: null, pointsPer: null, cap: null, rules: [], combine: 'all' } },
       scale: GB.defaultScale(), rounding: { mode: 'none', decimals: 2 }, nearMargin: 0.5, exportDecimals: 2,
-      export: [], acks: {}
+      export: [], reports: [], acks: {}
     };
+  };
+
+  /* ================= names a bonus rule or a custom export column can use ================= */
+
+  /** The name a bonus source goes by in rules: its own short name when it has one, otherwise its id (b1, b2, ...). */
+  GB.bonusKey = b => (typeof b.key === 'string' && b.key.trim() !== '' ? b.key.trim() : b.id);
+  const RULE_WORDS = ['GRADE', 'BONUS', 'GRADE_WITH_BONUS'];
+  /**
+   * Every name and what it stands for. Parts and the course grade are shares (0 to 1, written 50%); bonus sources
+   * and the bonus total are points. withFinal adds the grade with bonus, which a bonus rule itself cannot use.
+   */
+  GB.ruleNames = function (sc, withFinal) {
+    const list = [];
+    sc.components.forEach(c => list.push({ name: c.id, kind: 'share', what: (c.name || c.id) + ': share of its points earned', from: 'part' }));
+    list.push({ name: 'GRADE', kind: 'share', what: 'Course grade before bonus', from: 'grade' });
+    sc.bonus.items.forEach(b => list.push({ name: GB.bonusKey(b), kind: 'points', what: 'Bonus points from "' + (b.name || b.id) + '"', from: 'bonus', id: b.id }));
+    list.push({ name: 'BONUS', kind: 'points', what: 'Total bonus points', from: 'total' });
+    if (withFinal) list.push({ name: 'GRADE_WITH_BONUS', kind: 'share', what: 'Course grade with bonus added', from: 'final' });
+    return list;
+  };
+  /** Names that cannot work: a word the formula language uses itself, or one name for two things. */
+  GB.ruleNameProblems = function (sc) {
+    const out = [], seen = dict();
+    const taken = n => LOGIC_WORDS[n.toLowerCase()] === 1 || FUNCS[n.toLowerCase()] === 1 || Object.prototype.hasOwnProperty.call(LOGIC_FUNCS, n.toLowerCase()) || RULE_WORDS.indexOf(n) >= 0;
+    sc.components.forEach(c => {
+      const id = String(c.id || '');
+      if (id && taken(id)) out.push({ title: 'The short name "' + id + '" of a graded part is a word that rules use', detail: 'Rules read ' + id + ' as their own word. Give "' + (c.name || id) + '" another short name on the Course grade step.' });
+      seen[id] = 'the graded part "' + (c.name || id) + '"';
+    });
+    sc.bonus.items.forEach((b, n) => {
+      const k = GB.bonusKey(b), label = b.name || 'Bonus ' + (n + 1);
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(k) || /^(__proto__|constructor|prototype)$/.test(k))
+        out.push({ bonus: n, title: 'The short name of "' + label + '" cannot be used in a rule', detail: 'It is "' + k.slice(0, 30) + '". Use letters, digits and underscores only, starting with a letter, for example HANDOUTS.' });
+      else if (taken(k)) out.push({ bonus: n, title: 'The short name "' + k + '" of "' + label + '" is a word that rules use', detail: 'Pick another short name.' });
+      else if (seen[k]) out.push({ bonus: n, title: 'The short name "' + k + '" is used twice', detail: 'It is the short name of "' + label + '" and of ' + seen[k] + '. Each needs its own.' });
+      seen[k] = 'the bonus source "' + label + '"';
+    });
+    return out;
+  };
+  /** One student's values under those names. Anything not known yet is null. */
+  GB.studentEnv = function (sc, r, withFinal) {
+    const env = dict();
+    sc.components.forEach(c => { env[c.id] = r.comps[c.id] && r.comps[c.id].value != null ? r.comps[c.id].value : null; });
+    const known = r.bonus.total != null;
+    sc.bonus.items.forEach(b => { env[GB.bonusKey(b)] = known && r.bonus.items[b.id] ? r.bonus.items[b.id].worth : null; });
+    env.GRADE = r.percent != null ? r.percent / 100 : null;
+    env.BONUS = known ? r.bonus.total : null;
+    if (withFinal) env.GRADE_WITH_BONUS = r.finalPercent != null ? r.finalPercent / 100 : null;
+    return env;
+  };
+  const RULE_THEN = ['up', 'points', 'atleast', 'atmost'];
+  /** Does the bonus rule add to the course percentage? Does it change letters? */
+  GB.bonusAddsPercent = rule => rule.mode === 'points' || (rule.mode === 'custom' && (rule.rules || []).some(q => q.then === 'points'));
+  /** The bonus rule in words, one line per rule, for the summary sheet and the page. */
+  GB.ruleText = function (rule) {
+    if (rule.mode === 'step') return ['If total bonus is ' + (rule.op === '>=' ? 'at least ' : 'more than ') + rule.threshold + ', the letter moves up ' + rule.steps + ' step(s)' + (rule.bumpLowest === false ? ', except the lowest letter' : '')];
+    if (rule.mode === 'points') return ['Each bonus point adds ' + rule.pointsPer + ' percentage points' + (rule.cap != null && rule.cap !== '' ? ', up to ' + rule.cap : '')];
+    if (rule.mode !== 'custom') return ['Bonus is reported only'];
+    const lines = (rule.rules || []).map((q, n) => (q.name || 'Rule ' + (n + 1)) + ': when ' + String(q.when || '').trim() + ', ' +
+      (q.then === 'up' ? 'the letter moves up ' + q.steps + ' step(s)' + (q.lowest === false ? ', except the lowest letter' : '')
+        : q.then === 'points' ? 'add ' + String(q.amount || '').trim() + ' percentage points'
+          : q.then === 'atleast' ? 'the letter is at least ' + q.letter : q.then === 'atmost' ? 'the letter is at most ' + q.letter : 'nothing is set'));
+    lines.push(rule.combine === 'first' ? 'Only the first rule that fits a student counts.' : 'Every rule that fits a student counts.');
+    return lines;
   };
 
   /** Example setup: homework, two midterms, final, and a bonus that can raise the letter. */
@@ -611,7 +835,7 @@
       { id: 'b2', name: 'Section attendance', type: 'lookup', slot: 'sec', cols: [], valueHeader: null, distinctHeader: null, scale: 1 },
       { id: 'b3', name: 'Review sessions', type: 'count', slot: 'jam', cols: [], valueHeader: null, distinctHeader: null, scale: 5 }
     ];
-    sc.bonus.rule = { mode: 'step', op: '>', threshold: 30, steps: 1, bumpLowest: null, pointsPer: null, cap: null };
+    sc.bonus.rule = Object.assign(sc.bonus.rule, { mode: 'step', op: '>', threshold: 30, steps: 1 });
     return sc;
   };
 
@@ -1038,16 +1262,66 @@
       if (rule.cap !== '' && rule.cap != null && !(Number(rule.cap) >= 0)) { add('block', 'bonus', 'rule-cap', 'The bonus cap must be a number, or left empty for no cap', ''); bonusOk = false; }
     }
 
+    /* ---- custom rules: each one says when it fits a student and what it then does ---- */
+    const custom = rule.mode === 'custom';
+    const cRules = custom && Array.isArray(rule.rules) ? rule.rules : [];
+    const ruleInfo = [], ruleDeps = [];
+    const ruleLabel = n => (cRules[n].name || 'Rule ' + (n + 1));
+    let customOk = true;
+    if (custom) {
+      const names = GB.ruleNames(sc);
+      GB.ruleNameProblems(sc).forEach((p, k) => { add('block', 'bonus', 'cname:' + k, p.title, p.detail, p.bonus != null ? { bonus: p.bonus } : {}); customOk = false; });
+      if (!idsOk) customOk = false;      // the parts' own short names are broken: that question is on the Course grade step
+      if (!cRules.length) { add('block', 'bonus', 'crule-none', 'Add at least one rule', 'The bonus is set to custom rules, but there are none yet. Add a rule, or choose another option.'); customOk = false; }
+      if (rule.combine !== 'all' && rule.combine !== 'first') { add('block', 'bonus', 'crule-combine', 'Choose what happens when more than one rule fits a student', ''); customOk = false; }
+      const idSeen2 = dict();
+      cRules.forEach((q, n) => {
+        const where = { rule: n }, label = ruleLabel(n);
+        const info = ruleInfo[n] = { ok: true, ast: null, vars: [], amount: null, idx: null, steps: null };
+        const fail = (key, title, detail) => { add('block', 'bonus', key + ':' + n, title, detail, where); info.ok = false; customOk = false; };
+        if (!q || typeof q !== 'object' || !okId(q.id) || idSeen2[q.id]) { fail('crule-id', '"' + label + '" is damaged', 'Remove it and add it again.'); return; }
+        idSeen2[q.id] = true;
+        if (String(q.when == null ? '' : q.when).trim() === '') fail('crule-when', 'Say when "' + label + '" applies', 'For example: BONUS > 30 and ' + (comps[0] && okId(comps[0].id) ? comps[0].id : 'FINAL') + ' > 0');
+        else {
+          try { const got = GB.checkFormula(q.when, 'bool', names); info.ast = got.ast; info.vars = got.vars; }
+          catch (e) { fail('crule-when', 'The "when" of "' + label + '" cannot be used', e.message + '.'); }
+        }
+        if (q.then === 'up') {
+          if (notPlain(q.steps) || !(Number(q.steps) >= 1) || !Number.isInteger(Number(q.steps)) || q.steps === '' || q.steps == null) fail('crule-steps', 'Enter how many steps "' + label + '" moves the letter up', 'A whole number, usually 1.');
+          else info.steps = Number(q.steps);
+        } else if (q.then === 'points') {
+          try {
+            const got = GB.checkFormula(q.amount, 'num', names);
+            info.amount = got;
+            // "2%" on its own is 0.02 of a percentage point: almost certainly meant as 2
+            const bare = got.ast.t === 'num' ? got.ast : got.ast.t === 'neg' && got.ast.a.t === 'num' ? got.ast.a : null;
+            if (bare && bare.pct) add('warn', 'bonus', 'crule-pct:' + q.id, '"' + label + '" adds ' + String(q.amount).trim() + ', which is ' + GB.fmt(bare.v, 6) + ' of a percentage point',
+              'The amount is already in percentage points: write 2 to add two points to the course grade. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount)] }, where));
+          } catch (e) { fail('crule-amount', 'How many percentage points "' + label + '" adds cannot be used', e.message + '.'); }
+        } else if (q.then === 'atleast' || q.then === 'atmost') {
+          const want = String(q.letter == null ? '' : q.letter).trim();
+          const at = scaleOk ? scale.findIndex(x => String(x.letter).trim() === want) : -1;
+          if (want === '' || (scaleOk && at < 0)) fail('crule-letter', 'Choose the letter for "' + label + '"', want === '' ? '' : 'It is set to "' + want.slice(0, 12) + '", which is not a letter on the Letter grades step.');
+          else info.idx = at;
+        } else fail('crule-then', 'Choose what "' + label + '" does', '');
+        info.vars.concat(info.amount ? info.amount.vars : []).forEach(v => { if (comps.some(c => c.id === v) && ruleDeps.indexOf(v) < 0) ruleDeps.push(v); });
+      });
+    }
+
     /* ---- per student ---- */
     const lowest = scale.length - 1;
     let bumpLowestAffected = 0;
+    // per custom rule: who it fits, who it is used for, who could not be decided, and what needs asking
+    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], error: '' }));
+    const ruleClash = [];
+    let ruleJudged = 0;             // students every rule could be decided for
     const filled = dict();          // part|column -> how many students have a row, and how many of them a score
     const mostCols = dict();        // part -> how many students have a score in any of its columns, and in more than one
     const blanks = dict(), negCells = dict(), overCells = dict(), bonusNeg = dict(), bonusOver = dict(), formulaRange = dict(), partRange = dict(), availMax = dict();
     roster.students.forEach(s => {
       const res = { i: s.i, name: s.name, section: s.section, ids: s.ids, isTest: s.isTest, excluded: !!st.excluded[s.i],
         comps: dict(), percent: null, letterIdx: null, letter: '', bonus: { total: null, items: dict() }, bonusPct: 0,
-        finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, qualifies: false, near: null, notes: [], soFar: null };
+        finalPercent: null, finalLetterIdx: null, finalLetter: '', bumped: false, lowered: false, qualifies: false, rules: [], near: null, notes: [], soFar: null };
       out.students.push(res);
       if (res.excluded) return;
 
@@ -1178,11 +1452,62 @@
           res.bonusPct = extra;
           res.finalPercent = res.percent + extra;
           res.finalLetterIdx = letterIdx(res.finalPercent);
+        } else if (custom && bonusOk && customOk) {
+          const env2 = GB.studentEnv(sc, res, false);
+          const count = !s.isTest;                 // the test student never decides whether a rule "fits everyone"
+          let unknown = false;
+          const used = [];
+          const run = (n, ast) => {                // a value, or null when it cannot be worked out for this student
+            try { const v = GB.evalFormula(ast, env2); return typeof v === 'number' && !isFinite(v) ? null : v; }
+            catch (e) { if (!ruleStats[n].error) ruleStats[n].error = e.message + ' (first seen for ' + s.name + ')'; return null; }
+          };
+          cRules.forEach((q, n) => {
+            const info = ruleInfo[n];
+            const fits = info.vars.some(v => env2[v] == null) ? null : run(n, info.ast);
+            if (fits == null) { unknown = true; ruleStats[n].unknown++; return; }
+            if (!fits) return;
+            if (count) ruleStats[n].fits.push(s.i);
+            if (rule.combine === 'first' && used.length) return;
+            used.push(n);
+          });
+          let extra = 0;
+          if (!unknown) used.forEach(n => {
+            if (cRules[n].then !== 'points') return;
+            const a = ruleInfo[n].amount.vars.some(v => env2[v] == null) ? null : run(n, ruleInfo[n].amount.ast);
+            if (a == null) { unknown = true; ruleStats[n].unknown++; return; }
+            extra += a;
+            if (a < -EPS && count) ruleStats[n].negative.push(s.i);
+          });
+          if (unknown) { res.finalLetterIdx = null; res.finalPercent = null; }
+          else {
+            if (count) ruleJudged++;
+            res.bonusPct = extra;
+            res.finalPercent = res.percent + extra;
+            // Fixed order, whatever order the rules are listed in: percentage points first, then steps up,
+            // then "at least", and "at most" last, so a cap always holds.
+            let at = letterIdx(res.finalPercent), floor = null, cap = null;
+            used.forEach(n => {
+              const q = cRules[n];
+              if (count) ruleStats[n].used.push(s.i);
+              if (q.then === 'up') {
+                if (at === lowest && q.lowest !== true) { if (q.lowest == null && count) ruleStats[n].atLowest.push(s.i); }
+                else at = Math.max(0, at - ruleInfo[n].steps);
+              } else if (q.then === 'atleast') floor = floor == null ? ruleInfo[n].idx : Math.min(floor, ruleInfo[n].idx);
+              else if (q.then === 'atmost') cap = cap == null ? ruleInfo[n].idx : Math.max(cap, ruleInfo[n].idx);
+            });
+            if (floor != null && at > floor) at = floor;
+            if (cap != null && at < cap) at = cap;
+            if (floor != null && cap != null && floor < cap && count) ruleClash.push(s.i);
+            res.finalLetterIdx = at;
+            res.qualifies = used.length > 0;
+            res.rules = used.map(n => cRules[n].id);
+          }
         }
-        if (rule.mode !== 'none' && !(bonusOk && bonusKnown)) { res.finalLetterIdx = null; res.finalPercent = null; }
+        if (rule.mode !== 'none' && !(bonusOk && (custom ? customOk : bonusKnown))) { res.finalLetterIdx = null; res.finalPercent = null; }
         if (res.finalLetterIdx != null) {
           res.finalLetter = String(scale[res.finalLetterIdx].letter).trim();
           res.bumped = res.finalLetterIdx < res.letterIdx;
+          res.lowered = res.finalLetterIdx > res.letterIdx;
           const margin = Number(sc.nearMargin);
           if (margin > 0 && res.finalLetterIdx > 0 && res.finalLetterIdx === res.letterIdx) {
             const gap = Number(scale[res.letterIdx - 1].min) - roundPct(res.finalPercent);
@@ -1289,6 +1614,30 @@
       { students: odd.map(x => x.i), sig: odd.map(x => x.i) });
     if (bumpLowestAffected) add('block', 'bonus', 'bump-lowest', bumpLowestAffected + ' student(s) have the lowest letter (' + scale[lowest].letter + ') and enough bonus to move up',
       'Should the bonus lift a ' + scale[lowest].letter + ' to ' + scale[Math.max(0, lowest - (Number(rule.steps) || 1))].letter + '? Answer yes or no.', { question: 'bump-lowest' });
+    /* ---- custom rules: what the class as a whole says about each one ---- */
+    out.ruleStats = ruleStats.map(x => ({ fits: x.fits.length, used: x.used.length, unknown: x.unknown }));
+    if (custom && bonusOk && customOk) {
+      const judgeable = active.filter(s => !s.isTest).length;
+      const all = judgeable > 0 && ruleJudged === judgeable;        // every student's rules could be decided
+      cRules.forEach((q, n) => {
+        const x = ruleStats[n], where = { rule: n }, label = ruleLabel(n);
+        const what = [q.when, q.then, q.steps, q.amount, q.letter, rule.combine];
+        if (x.error) add('block', 'bonus', 'crule-eval:' + n, '"' + label + '" cannot be worked out for at least one student', x.error + '.', where);
+        if (x.atLowest.length) add('block', 'bonus', 'crule-lowest:' + n, x.atLowest.length + ' student(s) have the lowest letter (' + scale[lowest].letter + ') and fit "' + label + '"',
+          'Should this rule lift a ' + scale[lowest].letter + ' to ' + scale[Math.max(0, lowest - ruleInfo[n].steps)].letter + '? Answer yes or no.', Object.assign({ question: 'crule-lowest', students: x.atLowest }, where));
+        if (x.negative.length) add('warn', 'bonus', 'crule-neg:' + q.id, '"' + label + '" takes percentage points away from ' + x.negative.length + ' student(s)',
+          'The amount comes out below zero for them, so their course grade goes down. Confirm that this is intended.', Object.assign({ students: x.negative, sig: [what, x.negative] }, where));
+        if (!all) return;
+        if (x.fits.length === judgeable) add('warn', 'bonus', 'crule-all:' + q.id, '"' + label + '" fits every student',
+          'All ' + judgeable + ' students meet "' + String(q.when).trim() + '". Confirm only if the rule is meant for everyone.', Object.assign({ sig: [what, judgeable] }, where));
+        else if (!x.fits.length) add('warn', 'bonus', 'crule-nobody:' + q.id, '"' + label + '" fits no student',
+          'Nobody meets "' + String(q.when).trim() + '". That can be right, and it can also be a typo in a number or a name. Confirm that the rule is written as you mean it.', Object.assign({ sig: [what, judgeable] }, where));
+        else if (!x.used.length) add('warn', 'bonus', 'crule-shadow:' + q.id, '"' + label + '" never takes effect',
+          'It fits ' + x.fits.length + ' student(s), but each of them already fits a rule above it, and only the first rule that fits counts. Move it up, or confirm.', Object.assign({ students: x.fits, sig: [what, x.fits] }, where));
+      });
+      if (ruleClash.length) add('warn', 'bonus', 'crule-clash', ruleClash.length + ' student(s) fit an "at least" rule and an "at most" rule that disagree',
+        'The "at most" rule wins, so their letter is capped. Confirm that this is what you want.', { students: ruleClash, sig: [ruleClash, cRules.map(q => [q.when, q.then, q.letter])] });
+    }
     const tests = active.filter(s => s.isTest);
     if (tests.length) add('warn', 'roster', 'test-student', 'The Canvas "Test Student" is on the class list', 'It is normally left out. Leave it out on the Review step, or confirm to keep it.', { students: tests.map(s => s.i) });
 
@@ -1315,10 +1664,10 @@
       const usable = kind => ex.some(x => x.kind === kind && String(x.name || '').trim() && (x.isNew || (x.c != null && x.c >= 0)));
       if (e.kind === 'letter' && rule.mode !== 'none' && !usable('finalLetter')) add('warn', 'export', 'ebefore:' + key, '"' + label + '" gets the letter before bonus, and no column gets the final letter',
         'The bonus rule can change letters, so Canvas would only ever see the letter without bonus. Set a column to "Final letter (with bonus)", or confirm that the letter before bonus is what you want to send.', { exp: n, sig: [key, e.kind, rule.mode] });
-      if (e.kind === 'percent' && rule.mode === 'points' && !usable('finalPercent')) add('warn', 'export', 'ebefore:' + key, '"' + label + '" gets the grade before bonus, and no column gets the grade with bonus',
+      if (e.kind === 'percent' && GB.bonusAddsPercent(rule) && !usable('finalPercent')) add('warn', 'export', 'ebefore:' + key, '"' + label + '" gets the grade before bonus, and no column gets the grade with bonus',
         'The bonus rule adds to the percentage, so Canvas would only ever see the grade without bonus. Set a column to "Course grade % with bonus", or confirm that the grade before bonus is what you want to send.', { exp: n, sig: [key, e.kind, rule.mode] });
       if (e.kind === 'bonus' && !sc.bonus.items.length) add('warn', 'export', 'ebonusnone:' + key, '"' + label + '" gets the bonus total, but nothing earns bonus points', 'Every student would get 0. Add a bonus source, or confirm.', { exp: n, sig: [key] });
-      if (e.kind === 'finalPercent' && rule.mode !== 'points') add('block', 'export', 'ekind:' + n, '"' + label + '" is set to the grade with bonus added, but the bonus rule no longer adds to the grade',
+      if (e.kind === 'finalPercent' && !GB.bonusAddsPercent(rule)) add('block', 'export', 'ekind:' + n, '"' + label + '" is set to the grade with bonus added, but the bonus rule no longer adds to the grade',
         'It would be filled with the grade without bonus. Pick what goes in this column again, or set it to "Leave unchanged".', { exp: n });
       if (e.kind === 'finalLetter' && rule.mode === 'none') add('block', 'export', 'ekind:' + n, '"' + label + '" is set to the letter with bonus, but the bonus rule is switched off',
         'It would be filled with the letter without bonus. Pick what goes in this column again, or set it to "Leave unchanged".', { exp: n });
@@ -1343,7 +1692,7 @@
       const usesBonus = e.kind === 'finalLetter' || e.kind === 'finalPercent' || e.kind === 'bonus';
       const whole = e.kind !== 'component' && e.kind !== 'bonus';
       const ids = [];
-      if (idsOk) (e.kind === 'component' ? [e.comp] : whole ? weightedIds : []).forEach(id => closure(id).forEach(x => { if (ids.indexOf(x) < 0) ids.push(x); }));
+      if (idsOk) (e.kind === 'component' ? [e.comp] : whole ? weightedIds.concat(e.kind === 'finalLetter' || e.kind === 'finalPercent' ? ruleDeps : []) : []).forEach(id => closure(id).forEach(x => { if (ids.indexOf(x) < 0) ids.push(x); }));
       const idxs = ids.map(id => comps.findIndex(c => c.id === id));
       const slots = dict();
       ids.forEach(id => { const c = comps.find(x => x.id === id); if (c && c.type === 'columns' && c.slot) slots[c.slot] = true; });
@@ -1376,7 +1725,7 @@
       soFarWeight: graded.reduce((a, r) => Math.max(a, r.soFar ? r.soFar.weight : 0), 0), totalWeight: wsum,
       comps: comps.reduce((o, c) => { o[c.id] = GB.stats(graded.map(r => (r.comps[c.id] ? r.comps[c.id].value : null))); return o; }, dict()),
       graded: graded.length, excluded: out.students.filter(r => r.excluded).length,
-      bumped: graded.filter(r => r.bumped).length, qualifies: graded.filter(r => r.qualifies).length,
+      bumped: graded.filter(r => r.bumped).length, lowered: graded.filter(r => r.lowered).length, qualifies: graded.filter(r => r.qualifies).length,
       near: graded.filter(r => r.near).length
     };
     const near = graded.filter(r => r.near);
@@ -1480,6 +1829,13 @@
     return { rows, count, skipped, columns: use.length, studentRows, written: existing.map(x => x.e.c).concat(added.map((x, k) => full + k)), csv: GB.toCSV(rows) };
   };
 
+  /** Which custom rules were used for a student, as notes. */
+  function ruleNotes(sc, r) {
+    const rules = sc.bonus.rule.mode === 'custom' ? sc.bonus.rule.rules || [] : [];
+    return (r.rules || []).map(id => { const n = rules.findIndex(q => q.id === id); return n < 0 ? null : 'rule used: ' + (rules[n].name || 'Rule ' + (n + 1)); }).filter(Boolean);
+  }
+  GB.ruleNotes = ruleNotes;
+
   /** Everything the tool computed, one row per student, for the instructor's records. */
   GB.buildResultsCSV = function (st, res) {
     const sc = st.scheme;
@@ -1495,10 +1851,7 @@
       sc.components.forEach(c => row.push(r.comps[c.id] && r.comps[c.id].value != null ? GB.fmt(r.comps[c.id].value * 100, 4) : ''));
       row.push(GB.shownPercent(sc, r.percent, 4), r.letter);
       sc.bonus.items.forEach(b => row.push(r.bonus.items[b.id] ? GB.fmt(r.bonus.items[b.id].worth, 4) : ''));
-      const notes = [];
-      if (r.bumped) notes.push('letter raised by bonus');
-      if (r.near) notes.push(GB.gapText(r.near.gap) + ' below ' + r.near.letter);
-      Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
+      const notes = GB.studentNotes(sc, r);
       row.push(r.bonus.total != null ? GB.fmt(r.bonus.total, 4) : '', GB.shownPercent(sc, r.finalPercent, 4), r.finalLetter,
         r.percent == null && r.soFar ? GB.fmt(r.soFar.percent, 4) : '', notes.join('; '), status(r));
       rows.push(row.map(GB.safeCell));
@@ -1602,10 +1955,7 @@
       sc.components.forEach(c => row.push(r.comps[c.id] && r.comps[c.id].value != null ? n4(r.comps[c.id].value * 100) : ''));
       row.push(r.percent == null ? '' : Number(GB.shownPercent(sc, r.percent, 4)), r.letter);
       sc.bonus.items.forEach(b => row.push(r.bonus.items[b.id] ? n4(r.bonus.items[b.id].worth) : ''));
-      const notes = [];
-      if (r.bumped) notes.push('letter raised by bonus');
-      if (r.near) notes.push(GB.gapText(r.near.gap) + ' below ' + r.near.letter);
-      Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
+      const notes = GB.studentNotes(sc, r);
       row.push(n4(r.bonus.total), r.finalPercent == null ? '' : Number(GB.shownPercent(sc, r.finalPercent, 4)), r.finalLetter, r.soFar ? n4(r.soFar.percent) : '', r.soFar ? n4(r.soFar.weight) : '', notes.join('; '), status(r));
       grades.push(row);
     });
@@ -1627,13 +1977,211 @@
     const rule = sc.bonus.rule;
     sum.push([]); bold.push(sum.length); sum.push(['Bonus']);
     sc.bonus.items.forEach(b => sum.push([b.name || b.id, b.type === 'count' ? 'points per appearance' : 'multiplied by', Number(b.scale)]));
-    sum.push(['Rule', rule.mode === 'step' ? 'If total bonus is ' + (rule.op === '>=' ? 'at least ' : 'more than ') + rule.threshold + ', the letter moves up ' + rule.steps + ' step(s)' + (rule.bumpLowest === false ? ', except the lowest letter' : '')
-      : rule.mode === 'points' ? 'Each bonus point adds ' + rule.pointsPer + ' percentage points' + (rule.cap != null && rule.cap !== '' ? ', up to ' + rule.cap : '') : 'Bonus is reported only']);
+    GB.ruleText(rule).forEach((line, k) => sum.push([k ? '' : 'Rule', line]));
     const open = res.issues.filter(i => i.level !== 'info');
     sum.push([]); bold.push(sum.length); sum.push([open.length ? 'Open questions when this file was made' : 'No open questions when this file was made']);
     open.forEach(i => sum.push([i.level === 'block' ? 'Needs an answer' : 'Please confirm', i.title]));
     res.issues.filter(i => i.key.indexOf('absent:') === 0).forEach(i => sum.push(['Note', i.title]));
     return [{ name: 'Grades', rows: grades, bold: [0], freeze: 1 }, { name: 'Canvas upload', rows: upload, bold: [0], freeze: 1 }, { name: 'Summary', rows: sum, bold }];
+  };
+
+  /* ================= custom exports: the person picks the columns and the rows ================= */
+
+  const REPORT_KINDS = ['name', 'id', 'sisUserId', 'sisLoginId', 'section', 'inUpload', 'part', 'partPoints', 'partOutOf', 'score',
+    'grade', 'letter', 'bonusItem', 'bonus', 'gradeBonus', 'finalLetter', 'rules', 'notes', 'status', 'formula', 'text'];
+  const REPORT_ROWS = ['upload', 'all', 'out', 'changed', 'when'];
+
+  /** Everything a column of a custom export can hold, in the order the page lists it. */
+  GB.reportFields = function (sc) {
+    const f = [];
+    const put = (group, kind, label, ref, col) => f.push({ group, kind, label, ref: ref || '', col: col || '' });
+    put('Student', 'name', 'Student name'); put('Student', 'sisLoginId', 'SIS Login ID'); put('Student', 'sisUserId', 'SIS User ID');
+    put('Student', 'id', 'Canvas ID'); put('Student', 'section', 'Section'); put('Student', 'inUpload', 'In the upload (yes / no)');
+    sc.components.forEach(c => {
+      const n = c.name || c.id;
+      put('Parts of the grade', 'part', n + ' (%)', c.id);
+      if (c.type !== 'formula') { put('Parts of the grade', 'partPoints', n + ': points', c.id); put('Parts of the grade', 'partOutOf', n + ': out of', c.id); }
+    });
+    put('Results', 'grade', 'Course grade (%)'); put('Results', 'letter', 'Letter before bonus');
+    put('Results', 'gradeBonus', 'Course grade with bonus (%)'); put('Results', 'finalLetter', 'Final letter');
+    sc.bonus.items.forEach(b => put('Bonus', 'bonusItem', 'Bonus: ' + (b.name || b.id), b.id));
+    put('Bonus', 'bonus', 'Total bonus'); put('Bonus', 'rules', 'Bonus rules used');
+    put('Other', 'notes', 'Notes'); put('Other', 'status', 'Status (final or not)'); put('Other', 'formula', 'A formula you write'); put('Other', 'text', 'The same text on every row');
+    sc.components.forEach(c => { if (c.type !== 'formula') (c.cols || []).forEach(x => put('Single scores: ' + (c.name || c.id), 'score', x.h, c.id, x.h)); });
+    return f;
+  };
+  /** The title a column gets when the person has not typed one. */
+  GB.reportTitle = function (sc, c) {
+    if (c.kind === 'formula') return String(c.formula || '').trim().slice(0, 40) || 'Formula';
+    if (c.kind === 'text') return 'Text';
+    const hit = GB.reportFields(sc).find(f => f.kind === c.kind && f.ref === (c.ref || '') && f.col === (c.col || ''));
+    return hit ? hit.label.replace(/ \(yes \/ no\)$| \(final or not\)$/, '') : '';
+  };
+  /** The columns of the standard results file, as a starting point. */
+  GB.standardReportColumns = function (sc) {
+    const col = (kind, ref) => { const c = { kind, ref: ref || '', col: '', title: '', formula: '', text: '', as: 'number' }; c.title = GB.reportTitle(sc, c); return c; };
+    return [col('name'), col('sisLoginId'), col('section')].concat(sc.components.map(c => col('part', c.id)), [col('grade'), col('letter')],
+      sc.bonus.items.map(b => col('bonusItem', b.id)), [col('bonus'), col('gradeBonus'), col('finalLetter'), col('notes')]);
+  };
+  GB.newReport = function (sc, id) {
+    return { id, name: 'My export', columns: GB.standardReportColumns(sc), rows: 'upload', when: '', sortBy: null, desc: false, decimals: 2 };
+  };
+
+  /** Notes about one student, as the results files write them. */
+  GB.studentNotes = function (sc, r) {
+    const notes = [];
+    if (r.bumped) notes.push('letter raised by bonus');
+    if (r.lowered) notes.push('letter lowered by a rule');
+    ruleNotes(sc, r).forEach(x => notes.push(x));
+    if (r.near) notes.push(GB.gapText(r.near.gap) + ' below ' + r.near.letter);
+    Object.keys(r.comps).forEach(id => { if (r.comps[id].note) notes.push(r.comps[id].note); });
+    return notes;
+  };
+
+  /**
+   * Build one custom export. Returns { errors, head, rows, typed, count, skipped }.
+   * rows holds every cell as text (for CSV); typed holds numbers as numbers (for Excel).
+   * Nothing is built while errors is not empty: a column that cannot be read is never written as blanks.
+   */
+  GB.buildReport = function (st, res, rep) {
+    const sc = st.scheme, errors = [];
+    const out = { errors, head: [], rows: [], typed: [], count: 0, skipped: 0 };
+    const cols = Array.isArray(rep.columns) ? rep.columns : [];
+    const d = validDecimals(rep.decimals) ? Number(rep.decimals) : null;
+    if (d == null) errors.push({ msg: 'Decimal places must be a whole number from 0 to 6.' });
+    if (!cols.length) errors.push({ msg: 'Add at least one column.' });
+    const names = GB.ruleNames(sc, true);
+    const nameTrouble = GB.ruleNameProblems(sc)[0];
+    const readFormula = (src, want, where, what) => {
+      if (nameTrouble) { errors.push(Object.assign({ msg: what + ' cannot be used yet: ' + nameTrouble.title + '. ' + nameTrouble.detail }, where)); return null; }
+      try { return GB.checkFormula(src, want, names); }
+      catch (e) { errors.push(Object.assign({ msg: what + ' cannot be used: ' + e.message + '.' }, where)); return null; }
+    };
+    const comp = id => sc.components.find(c => c.id === id);
+    const seen = dict();
+    const prep = cols.map((c, n) => {
+      const where = { col: n }, title = String(c.title == null ? '' : c.title).trim();
+      const p = { title, f: null };
+      const fail = msg => { errors.push(Object.assign({ msg }, where)); };
+      if (title === '') fail('Column ' + (n + 1) + ' has no title.');
+      else if (seen[title.toLowerCase()]) fail('Two columns are both titled "' + title + '".');
+      seen[title.toLowerCase()] = true;
+      const label = title || 'Column ' + (n + 1);
+      if (REPORT_KINDS.indexOf(c.kind) < 0) fail('Choose what goes in "' + label + '".');
+      else if (['part', 'partPoints', 'partOutOf', 'score'].indexOf(c.kind) >= 0) {
+        const x = comp(c.ref);
+        if (!x) fail('"' + label + '" shows a part of the grade that no longer exists. Choose what goes in it again.');
+        else if (c.kind !== 'part' && x.type === 'formula') fail('"' + label + '" asks for points of "' + (x.name || x.id) + '", which is a formula and has none.');
+        else if (c.kind === 'score' && !(x.cols || []).some(k => k.h === c.col)) fail('"' + label + '" shows the score column "' + String(c.col).slice(0, 40) + '", which "' + (x.name || x.id) + '" no longer uses.');
+      } else if (c.kind === 'bonusItem' && !sc.bonus.items.some(b => b.id === c.ref)) fail('"' + label + '" shows a bonus source that no longer exists. Choose what goes in it again.');
+      else if (c.kind === 'formula') p.f = readFormula(c.formula, 'any', where, 'The formula of "' + label + '"');
+      return p;
+    });
+    const rowsKind = REPORT_ROWS.indexOf(rep.rows) >= 0 ? rep.rows : null;
+    if (!rowsKind) errors.push({ msg: 'Choose which students go in the file.' });
+    const cond = rowsKind === 'when' ? readFormula(rep.when, 'bool', { when: true }, 'The condition for which students go in the file') : null;
+    const sortBy = rep.sortBy == null || rep.sortBy === '' ? null : Number(rep.sortBy);
+    if (sortBy != null && !(Number.isInteger(sortBy) && sortBy >= 0 && sortBy < cols.length)) errors.push({ msg: 'The column to sort by is no longer in the export. Choose it again.' });
+    out.head = prep.map(p => p.title);
+    if (errors.length) return out;
+
+    const numCell = x => { if (x == null || !isFinite(x)) return { t: '', v: null }; const t = GB.fmt(x, d); return { t, v: Number(t) }; };
+    const pctCell = p => { const t = GB.shownPercent(sc, p, d); return t === '' ? { t: '', v: null } : { t, v: Number(t) }; };
+    const txt = s => ({ t: s == null ? '' : String(s), v: null });
+    const status = r => (r.excluded ? 'left out of the upload' : res.ready ? 'final' : 'NOT FINAL: questions were still open when this file was made');
+    const failed = dict();
+    const run = (ast, vars, env, what, r) => {
+      if (vars.some(v => env[v] == null)) return null;
+      try { const v = GB.evalFormula(ast, env); return typeof v === 'number' && !isFinite(v) ? null : v; }
+      catch (e) { if (!failed[what]) { failed[what] = true; errors.push({ msg: what + ' cannot be worked out for ' + r.name + ': ' + e.message + '.' }); } return null; }
+    };
+    const picked = [];
+    res.students.forEach(r => {
+      if (rowsKind === 'upload' && r.excluded) return;
+      if (rowsKind === 'out' && !r.excluded) return;
+      if (rowsKind === 'changed' && !(r.bumped || r.lowered)) return;
+      const env = GB.studentEnv(sc, r, true);
+      if (rowsKind === 'when') {
+        if (r.excluded) return;
+        const ok = run(cond.ast, cond.vars, env, 'The condition for which students go in the file', r);
+        if (ok == null) { out.skipped++; return; }
+        if (!ok) return;
+      }
+      const cells = cols.map((c, n) => {
+        const x = r.comps[c.ref];
+        switch (c.kind) {
+          case 'name': return txt(r.name);
+          case 'id': return txt(r.ids.id);
+          case 'sisUserId': return txt(r.ids.sisUserId);
+          case 'sisLoginId': return txt(r.ids.sisLoginId);
+          case 'section': return txt(r.section);
+          case 'inUpload': return txt(r.excluded ? 'no' : 'yes');
+          case 'part': return numCell(x && x.value != null ? x.value * 100 : null);
+          case 'partPoints': return numCell(x ? x.points : null);
+          case 'partOutOf': return numCell(x ? x.denom : null);
+          case 'score': { const it = x ? x.detail.find(k => k.h === c.col) : null; return numCell(it ? it.v : null); }
+          case 'grade': return pctCell(r.percent);
+          case 'letter': return txt(r.letter);
+          case 'bonusItem': return numCell(r.bonus.items[c.ref] ? r.bonus.items[c.ref].worth : null);
+          case 'bonus': return numCell(r.bonus.total);
+          case 'gradeBonus': return pctCell(r.finalPercent);
+          case 'finalLetter': return txt(r.finalLetter);
+          case 'rules': return txt(ruleNotes(sc, r).map(s => s.replace(/^rule used: /, '')).join('; '));
+          case 'notes': return txt(GB.studentNotes(sc, r).join('; '));
+          case 'status': return txt(status(r));
+          case 'text': return txt(c.text);
+          default: {
+            const v = run(prep[n].f.ast, prep[n].f.vars, env, 'The formula of "' + prep[n].title + '"', r);
+            if (v == null) return txt('');
+            if (typeof v === 'boolean') return txt(v ? 'yes' : 'no');
+            return numCell(c.as === 'percent' ? v * 100 : v);
+          }
+        }
+      });
+      picked.push(cells);
+    });
+    if (errors.length) return out;
+    if (sortBy != null) {
+      const dir = rep.desc ? -1 : 1;
+      picked.forEach((cells, i) => { cells.at = i; });
+      picked.sort((a, b) => {
+        const x = a[sortBy], y = b[sortBy];
+        if ((x.t === '') !== (y.t === '')) return x.t === '' ? 1 : -1;         // empty cells go last either way
+        const c = x.v != null && y.v != null ? x.v - y.v : x.t.toLowerCase() < y.t.toLowerCase() ? -1 : x.t.toLowerCase() > y.t.toLowerCase() ? 1 : 0;
+        return c ? c * dir : a.at - b.at;
+      });
+    }
+    out.rows = picked.map(cells => cells.map(c => c.t));
+    out.typed = picked.map(cells => cells.map(c => (c.v != null ? c.v : c.t)));
+    out.count = picked.length;
+    return out;
+  };
+  /** A built export as CSV text. Text that a spreadsheet would run as a formula gets a leading apostrophe. */
+  GB.reportCSV = built => GB.toCSV([built.head.map(GB.safeCell)].concat(built.rows.map(r => r.map(GB.safeCell))));
+  /** A built export as the sheets of a workbook. */
+  GB.reportSheets = built => [{ name: 'Export', rows: [built.head].concat(built.typed), bold: [0], freeze: 1 }];
+
+  /** Custom exports as saved in a setup. Unknown settings are kept in place with nothing chosen, so the page asks. */
+  GB.readReports = function (raw, notes) {
+    const list = Array.isArray(raw) ? raw.filter(isObj) : [];
+    if (list.length > 50 || list.some(x => Array.isArray(x.columns) && x.columns.length > 400)) throw new Error('This setup file is larger than this page accepts.');
+    const ids = dict();
+    let odd = 0;
+    const reports = list.map((x, n) => {
+      let id = okId(x.id) && !ids[x.id] ? x.id : null;
+      for (let k = n + 1; !id; k++) if (!ids['x' + k] && !list.some(y => y.id === 'x' + k)) id = 'x' + k;
+      ids[id] = true;
+      const columns = (Array.isArray(x.columns) ? x.columns : []).filter(isObj).map(c => {
+        if (c.kind != null && REPORT_KINDS.indexOf(c.kind) < 0) odd++;
+        return Object.assign({}, c, { kind: oneOf(c.kind, REPORT_KINDS, ''), ref: text(c.ref, ''), col: text(c.col, ''), title: text(c.title, ''),
+          formula: text(c.formula, ''), text: text(c.text, ''), as: oneOf(c.as, ['number', 'percent'], 'number') });
+      });
+      const sortBy = typeof x.sortBy === 'number' && Number.isInteger(x.sortBy) && x.sortBy >= 0 && x.sortBy < columns.length ? x.sortBy : null;
+      return Object.assign({}, x, { id, name: text(x.name, 'My export'), columns, rows: x.rows === undefined ? 'upload' : oneOf(x.rows, REPORT_ROWS, ''), when: text(x.when, ''),
+        sortBy, desc: x.desc === true, decimals: x.decimals === undefined ? 2 : x.decimals });
+    });
+    if (odd && notes) notes.push(odd + ' column(s) of a custom export used a setting this version does not know. Choose what goes in them again.');
+    return reports;
   };
 
   /* ================= saved files: the one place that reads and writes them ================= */
@@ -1716,13 +2264,27 @@
         name: text(x.name, ''), type: oneOf(x.type, ['columns', 'lookup', 'count'], 'columns'), slot: typeof x.slot === 'string' ? x.slot : null,
         cols: (Array.isArray(x.cols) ? x.cols : []).filter(h => typeof h === 'string'),
         valueHeader: typeof x.valueHeader === 'string' ? x.valueHeader : null, distinctHeader: typeof x.distinctHeader === 'string' ? x.distinctHeader : null,
-        scale: x.scale === undefined ? 1 : x.scale
+        scale: x.scale === undefined ? 1 : x.scale, key: typeof x.key === 'string' ? x.key : ''
       })),
       rule: Object.assign({}, b.bonus.rule, isObj(o.bonus) && isObj(o.bonus.rule) ? o.bonus.rule : {})
     };
-    if (sc.bonus.rule.mode != null && ['none', 'step', 'points'].indexOf(sc.bonus.rule.mode) < 0)
+    if (sc.bonus.rule.mode != null && ['none', 'step', 'points', 'custom'].indexOf(sc.bonus.rule.mode) < 0)
       notes.push('The bonus rule in this file ("' + String(sc.bonus.rule.mode).slice(0, 20) + '") is not one this version knows, so the bonus is set to do nothing. Set it again on the Bonus step.');
-    sc.bonus.rule.mode = oneOf(sc.bonus.rule.mode, ['none', 'step', 'points'], 'none');
+    sc.bonus.rule.mode = oneOf(sc.bonus.rule.mode, ['none', 'step', 'points', 'custom'], 'none');
+    // Custom rules. A rule whose effect this version does not know keeps its place with no effect chosen, and the page asks.
+    const rawRules = Array.isArray(sc.bonus.rule.rules) ? sc.bonus.rule.rules.filter(isObj) : [];
+    if (rawRules.length > 100) throw new Error('This setup file is larger than this page accepts.');
+    const ruleIds = dict();
+    sc.bonus.rule.rules = rawRules.map((x, n) => {
+      let id = okId(x.id) && !ruleIds[x.id] ? x.id : null;
+      for (let k = n + 1; !id; k++) if (!ruleIds['r' + k] && !rawRules.some(y => y.id === 'r' + k)) id = 'r' + k;
+      ruleIds[id] = true;
+      return Object.assign({}, x, { id, name: text(x.name, ''), when: text(x.when, ''), then: oneOf(x.then, RULE_THEN, ''), steps: x.steps === undefined ? 1 : x.steps,
+        amount: text(x.amount, ''), letter: text(x.letter, ''), lowest: x.lowest === true || x.lowest === false ? x.lowest : null });
+    });
+    if (rawRules.some(x => x.then != null && RULE_THEN.indexOf(x.then) < 0)) notes.push('A bonus rule in this file does something this version does not know. Choose what it does again on the Bonus step.');
+    sc.bonus.rule.combine = oneOf(sc.bonus.rule.combine, ['all', 'first'], 'all');
+    sc.reports = GB.readReports(o.reports, notes);
     sc.bonus.rule.op = oneOf(sc.bonus.rule.op, ['>', '>='], '>');
     if (sc.bonus.rule.bumpLowest !== true && sc.bonus.rule.bumpLowest !== false) sc.bonus.rule.bumpLowest = null;
     sc.scale = Array.isArray(o.scale) && o.scale.length ? o.scale.map(x => Object.assign({}, x, { letter: text(x.letter, ''), min: x.min === undefined ? '' : x.min })) : b.scale;
@@ -1810,7 +2372,8 @@
       const seg = k.split(':');
       const about = (['bad', 'missing', 'loose', 'pct', 'wide', 'absent', 'namediff'].indexOf(seg[0]) >= 0 && seg[1] === slotId) ||
         (['neg', 'overcell', 'dupcol', 'maxvaries', 'crange', 'dropmix', 'maxdiff', 'denomdiff', 'allblank', 'versions', 'fewscores'].indexOf(seg[0]) >= 0 && parts.indexOf(seg[1]) >= 0) ||
-        (['bneg', 'bover'].indexOf(seg[0]) >= 0 && bonus.indexOf(seg[1]) >= 0);
+        (['bneg', 'bover'].indexOf(seg[0]) >= 0 && bonus.indexOf(seg[1]) >= 0) ||
+        seg[0].indexOf('crule-') === 0;          // what a rule does to the class was confirmed for the old file's numbers
       if (about) delete acks[k];
     });
   };

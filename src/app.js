@@ -436,6 +436,7 @@
     if (pre === 'absent') a.push(btn('Undo', 'absentUndo', { slot: is.slot }));
     if (pre === 'bad' && is.ackable) a.push(btn('Count those cells as zero', 'ack', { key: is.key }));
     if (is.key === 'bump-lowest') a.push(btn('Yes, lift it', 'bumpLowest', { v: '1' }, 'primary'), btn('No, it stays', 'bumpLowest', { v: '0' }));
+    if (is.question === 'crule-lowest') a.push(btn('Yes, lift it', 'ruleLowest', { n: is.rule, v: '1' }, 'primary'), btn('No, it stays', 'ruleLowest', { n: is.rule, v: '0' }));
     if (is.key === 'test-student') a.push(btn('Leave it out', 'excludeTest'));
     if (is.students && is.students.length) a.push(btn('Show who', 'showStudents', { key: is.key }));
     if (is.step !== here && is.step !== 'review') a.push(btn('Go to "' + stepName(is.step) + '"', 'go', { step: is.step }));
@@ -704,6 +705,7 @@
         opt('count', 'Count how many times a student appears', b.type) + '</select>') +
       field('File', slotSelect('scheme.bonus.items.' + n + '.slot', b.slot)) +
       field(b.type === 'count' ? 'Points per appearance' : 'Multiply by', inp('scheme.bonus.items.' + n + '.scale', b.scale, { cls: 'num', num: true })) +
+      field('Short name', inp('scheme.bonus.items.' + n + '.key', b.key, { cls: 'short code', ph: b.id, title: 'The name this source goes by in custom rules and custom exports. Letters, digits and underscores, for example HANDOUTS.' })) +
       btn('Remove', 'rmBonus', { n }, 'danger right') + '</div>' + mine.map(x => issueHtml(x, 'bonus')).join('');
     if (b.type === 'columns') {
       h += '<h4>Columns (' + b.cols.length + ')</h4><div class="chips">' + b.cols.map((x, k) => '<span class="chip' + (f && f.table.headers.indexOf(x) < 0 ? ' lost' : '') + '">' + esc(x) +
@@ -720,11 +722,45 @@
     return h + '</div>';
   }
 
+  /** The names a rule or an export formula can use, as a small table. */
+  function namesTable(withFinal) {
+    const list = GB.ruleNames(S.scheme, withFinal);
+    return '<div class="scroll"><table class="names"><thead><tr><th>Name</th><th>What it is</th><th>How to compare it</th></tr></thead><tbody>' +
+      list.map(x => '<tr><td><code>' + esc(x.name) + '</code></td><td>' + esc(x.what) + '</td><td class="muted">' +
+        (x.kind === 'share' ? 'a share: <code>' + esc(x.name) + ' &gt;= 50%</code>, <code>' + esc(x.name) + ' &gt; 0</code>' : 'points: <code>' + esc(x.name) + ' &gt;= 20</code>') + '</td></tr>').join('') + '</tbody></table></div>';
+  }
+  const FORMULA_HELP = 'Compare with <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code> <code>=</code> <code>!=</code>, join tests with <code>and</code>, <code>or</code>, <code>not</code> and brackets. ' +
+    'Arithmetic works too: <code>+ - * /</code>, <code>max</code>, <code>min</code>, <code>avg</code>, <code>sum</code>, <code>abs</code>, <code>round</code>, <code>floor</code>, <code>ceil</code> and <code>if(test, then, otherwise)</code>. Capital letters in names matter.';
+
+  function ruleCard(q, n) {
+    const sc = S.scheme, r = sc.bonus.rule, low = sc.scale[sc.scale.length - 1], base = 'scheme.bonus.rule.rules.' + n;
+    const mine = S.res.issues.filter(x => x.rule === n && x.step === 'bonus');
+    const stat = S.res.ruleStats && S.res.ruleStats[n], whenBad = mine.some(x => x.key.indexOf('crule-when') === 0);
+    const letters = '<select data-set="' + base + '.letter" class="' + (sc.scale.some(x => String(x.letter).trim() === String(q.letter || '').trim()) ? '' : 'bad') + '">' + opt('', 'Choose…', q.letter) +
+      sc.scale.map(x => opt(String(x.letter).trim(), String(x.letter).trim(), String(q.letter || '').trim())).join('') + '</select>';
+    let then = '';
+    if (q.then === 'up') {
+      const lv = q.lowest == null ? '' : q.lowest ? '1' : '0';
+      then = inp(base + '.steps', q.steps, { cls: 'num', num: true }) + ' step(s). A student at the lowest letter (' + esc(low ? low.letter : '') + ') <select data-change="ruleLowSel" data-n="' + n + '" class="' + (q.lowest == null ? 'bad' : '') + '">' +
+        opt('', 'not decided yet', lv) + opt('1', 'also moves up', lv) + opt('0', 'stays at ' + (low ? low.letter : ''), lv) + '</select>';
+    } else if (q.then === 'points') {
+      then = inp(base + '.amount', q.amount, { cls: 'code amount' + (mine.some(x => x.key.indexOf('crule-amount') === 0) ? ' bad' : ''), ph: 'for example 2, or min(BONUS / 10, 2)' }) + ' percentage points';
+    } else if (q.then === 'atleast' || q.then === 'atmost') then = letters;
+    let h = '<div class="card rule"><div class="row mid"><span class="rule-no">' + (n + 1) + '</span>' + field('Name (optional)', inp(base + '.name', q.name, { ph: 'Rule ' + (n + 1) }), 'grow') +
+      '<div class="row right" style="gap:6px">' + (n > 0 ? btn('Move up', 'ruleMove', { n, by: -1 }, 'sm') : '') + (n < r.rules.length - 1 ? btn('Move down', 'ruleMove', { n, by: 1 }, 'sm') : '') + btn('Remove', 'rmRule', { n }, 'sm danger') + '</div></div>' +
+      '<div class="mt">' + field('When', inp(base + '.when', q.when, { cls: 'code wide' + (whenBad ? ' bad' : ''), ph: 'for example HANDOUTS >= 20 and FINAL > 0' })) + '</div>' +
+      '<div class="sentence mt">Then <select data-change="ruleThen" data-n="' + n + '" class="' + (q.then ? '' : 'bad') + '">' + opt('', 'Choose…', q.then) + opt('up', 'move the letter up', q.then) +
+      opt('points', 'add to the course grade', q.then) + opt('atleast', 'make the letter at least', q.then) + opt('atmost', 'make the letter at most', q.then) + '</select> ' + then + '</div>';
+    if (stat && S.res.stats && S.res.stats.graded && !mine.some(x => x.level === 'block'))
+      h += '<p class="small muted">Fits ' + stat.fits + ' of ' + S.res.stats.graded + ' students' + (stat.used !== stat.fits ? ', used for ' + stat.used : '') + (stat.unknown ? '. Not known yet for ' + stat.unknown : '') + '.</p>';
+    return h + mine.sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') + '</div>';
+  }
+
   function viewBonus() {
     const sc = S.scheme, r = sc.bonus.rule, st = S.res.stats, low = sc.scale[sc.scale.length - 1];
-    const radio = (v, label) => '<label class="row mid" style="gap:8px"><input type="radio" name="bmode" data-set="scheme.bonus.rule.mode" value="' + v + '"' + (r.mode === v ? ' checked' : '') + '> ' + label + '</label>';
+    const radio = (v, label) => '<label class="row mid" style="gap:8px"><input type="radio" name="bmode" data-change="bonusMode" value="' + v + '"' + (r.mode === v ? ' checked' : '') + '> ' + label + '</label>';
     let rule = '<div class="card"><h3>What the bonus does</h3>' + radio('none', 'Nothing. Bonus points are only reported.') + radio('step', 'It raises the letter grade when a student has enough bonus points.') +
-      radio('points', 'It adds to the course percentage.');
+      radio('points', 'It adds to the course percentage.') + radio('custom', 'Custom rules. You write when each rule applies and what it does.');
     if (r.mode === 'step') {
       rule += '<div class="sentence mt">If total bonus is <select data-set="scheme.bonus.rule.op">' + opt('>', 'more than', r.op) + opt('>=', 'at least', r.op) + '</select> ' +
         inp('scheme.bonus.rule.threshold', r.threshold, { cls: 'num', num: true, nul: true }) + ' points, the letter moves up ' + inp('scheme.bonus.rule.steps', r.steps, { cls: 'num', num: true }) + ' step(s).</div>' +
@@ -736,9 +772,20 @@
         inp('scheme.bonus.rule.cap', r.cap, { cls: 'num', num: true, nul: true, ph: 'no limit' }) + ' percentage points.</div>';
     }
     rule += '</div>';
+    if (r.mode === 'custom') {
+      const rules = r.rules || [];
+      rule += '<div class="card"><h3>Names you can use in a rule</h3><p class="muted small">Each part of the grade goes by its short name, and each bonus source by the short name in its box above.</p>' + namesTable(false) +
+        '<p class="small muted mt">' + FORMULA_HELP + '</p>' +
+        '<p class="small mt"><b>Examples.</b> <code>HANDOUTS &gt;= 20 and FINAL &gt; 0</code> · <code>BONUS &gt; 35 or SECTION &gt;= 8</code> · <code>GRADE &gt;= 59.5% and not (FINAL = 0)</code></p></div>' +
+        rules.map(ruleCard).join('') +
+        '<div class="row mid" style="margin-bottom:14px">' + btn('Add a rule', 'addRule') +
+        (rules.length > 1 ? '<label class="row mid small" style="gap:8px">When more than one rule fits a student <select data-set="scheme.bonus.rule.combine">' + opt('all', 'every rule that fits counts', r.combine) + opt('first', 'only the first one counts, top to bottom', r.combine) + '</select></label>' : '') + '</div>' +
+        '<p class="small muted" style="margin:-4px 0 14px">A student\'s final letter is worked out in this order, whatever order the rules are in: percentage points are added first, then the letter moves up, then "at least" applies, and "at most" applies last.' +
+        (st && st.graded && !S.res.issues.some(x => x.step === 'bonus' && x.level === 'block') ? ' Right now ' + st.bumped + ' letter(s) go up' + (st.lowered ? ' and ' + st.lowered + ' go down' : '') + '.' : '') + '</p>';
+    }
     const bonusVals = S.res.students.filter(x => !x.excluded && !x.isTest && x.bonus.total != null).map(x => x.bonus.total);
     return head('Bonus', 'Bonus points come from things outside the weighted grade: handouts, section attendance, review sessions. Say where they come from, then what they do.') +
-      S.res.issues.filter(x => x.step === 'bonus' && x.bonus == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') +
+      S.res.issues.filter(x => x.step === 'bonus' && x.bonus == null && x.rule == null).sort((a, b) => rank[a.level] - rank[b.level]).map(x => issueHtml(x, 'bonus')).join('') +
       sc.bonus.items.map(bonusCard).join('') + '<div class="row" style="margin-bottom:14px">' + btn('Add a bonus source', 'addBonus') + '</div>' + rule +
       (bonusVals.length && sc.bonus.items.length ? '<div class="card chart"><h3>Total bonus points</h3><div class="sub">How many students have each amount' + (r.mode === 'step' && isFinite(Number(r.threshold)) && r.threshold !== '' && r.threshold != null ? ', and where the cutoff sits' : '') + '</div>' + bonusChart(bonusVals) + '</div>' : '');
   }
@@ -895,6 +942,7 @@
       else if (r.percent == null) t.push('<span class="tag bad">not computed yet</span>');
       else if (r.finalLetterIdx == null) t.push('<span class="tag">final letter waiting</span>');
       if (r.bumped) t.push('<span class="tag up">raised by bonus</span>');
+      if (r.lowered) t.push('<span class="tag near">lowered by a rule</span>');
       if (r.near) t.push('<span class="tag near">' + GB.gapText(r.near.gap) + ' below ' + esc(r.near.letter) + '</span>');
       Object.keys(r.comps).forEach(id => { if (r.comps[id].note) t.push('<span class="tag">' + esc(r.comps[id].note) + '</span>'); });
     }
@@ -905,7 +953,7 @@
     const sc = S.scheme, q = S.ui.q.trim().toLowerCase(), f = S.ui.filter, k = S.ui.sort.k, d = S.ui.sort.d;
     let rows = S.res.students.filter(r => {
       if (q && (r.name + ' ' + r.ids.sisLoginId + ' ' + r.ids.sisUserId + ' ' + r.section).toLowerCase().indexOf(q) < 0) return false;
-      if (f === 'bumped') return r.bumped;
+      if (f === 'bumped') return r.bumped || r.lowered;
       if (f === 'near') return !!r.near;
       if (f === 'notes') return !r.excluded && Object.keys(r.comps).some(id => r.comps[id].note);
       if (f === 'out') return r.excluded;
@@ -944,7 +992,7 @@
         '<div class="tile"><div class="k">Class average</div><div class="v">' + num(p.mean, 1) + '%</div><div class="s">std. dev. ' + num(p.sd, 1) + '</div></div>' +
         '<div class="tile"><div class="k">Median</div><div class="v">' + num(p.median, 1) + '%</div><div class="s">middle half ' + num(p.q1, 1) + ' to ' + num(p.q3, 1) + '</div></div>' +
         '<div class="tile"><div class="k">Lowest to highest</div><div class="v">' + num(p.min, 0) + ' – ' + num(p.max, 0) + '%</div><div class="s">course grade before bonus</div></div>' +
-        (sc.bonus.rule.mode !== 'none' ? '<div class="tile"><div class="k">Letters raised by bonus</div><div class="v">' + st.bumped + '</div><div class="s">' + (sc.bonus.rule.mode === 'step' ? st.qualifies + ' passed the bonus cutoff' : 'bonus adds to the percentage') + '</div></div>' : '') +
+        (sc.bonus.rule.mode !== 'none' ? '<div class="tile"><div class="k">Letters raised by bonus</div><div class="v">' + st.bumped + '</div><div class="s">' + (sc.bonus.rule.mode === 'step' ? st.qualifies + ' passed the bonus cutoff' : sc.bonus.rule.mode === 'custom' ? st.qualifies + ' fit a rule' + (st.lowered ? ', ' + st.lowered + ' lowered' : '') : 'bonus adds to the percentage') + '</div></div>' : '') +
         '<div class="tile"><div class="k">Close to a cutoff</div><div class="v">' + st.near + '</div><div class="s">within ' + esc(sc.nearMargin) + ' points below</div></div></div>';
       h += sourcesCard();
       h += '<div class="charts"><div class="card chart wide"><h3>Grade curve</h3><div class="sub">Course grade before bonus, one bar per percentage point, with the letter cutoffs</div>' + curveChart() + '</div>' +
@@ -976,7 +1024,7 @@
     }
     const th = (k, label, cls) => '<th class="' + (cls || '') + '"><button data-act="sort" data-k="' + esc(k) + '">' + esc(label) + (S.ui.sort.k === k ? (S.ui.sort.d > 0 ? ' ▲' : ' ▼') : '') + '</button></th>';
     h += '<div class="card"><div class="row mid" style="margin-bottom:10px"><h3 class="grow" style="margin:0">Every student</h3><input data-search placeholder="Search name or ID" value="' + esc(S.ui.q) + '" aria-label="Search students">' +
-      '<select data-change="filter" aria-label="Show">' + [['all', 'Everyone'], ['bumped', 'Raised by bonus'], ['near', 'Close to a cutoff'], ['notes', 'Has a note'], ['open', 'Not computed yet'], ['out', 'Left out']].map(([v, l]) => opt(v, l, S.ui.filter)).join('') + '</select></div>' +
+      '<select data-change="filter" aria-label="Show">' + [['all', 'Everyone'], ['bumped', S.scheme.bonus.rule.mode === 'custom' ? 'Letter changed by a rule' : 'Raised by bonus'], ['near', 'Close to a cutoff'], ['notes', 'Has a note'], ['open', 'Not computed yet'], ['out', 'Left out']].map(([v, l]) => opt(v, l, S.ui.filter)).join('') + '</select></div>' +
       '<div class="scroll tall" data-keep="students"><table><thead><tr><th title="Untick to leave a student out of the upload">In upload</th>' + th('name', 'Student') + sc.components.map(c => th('c:' + c.id, c.id, 'n')).join('') +
       th('percent', 'Grade', 'n') + th('letter', 'Letter') + th('bonus', 'Bonus', 'n') + th('final', 'Final') + '<th>Notes</th></tr></thead><tbody id="tbody">' + tableBody() + '</tbody></table></div></div>';
     return h;
@@ -1007,6 +1055,11 @@
       if (rule.mode === 'step') h += '<p class="mt">' + (r.qualifies ? 'This is ' + (rule.op === '>=' ? 'at least ' : 'more than ') + esc(rule.threshold) + ', so the bonus applies' + (r.bumped ? ' and the letter moves up.' : ', but the letter does not move.') : 'This is not ' + (rule.op === '>=' ? 'at least ' : 'more than ') + esc(rule.threshold) + ', so the letter stays.') + '</p>';
       if (rule.mode === 'points') h += '<p class="mt">The bonus adds ' + num(r.bonusPct, 2) + ' percentage points, giving ' + (r.finalPercent == null ? '–' : num(r.finalPercent, 4) + '%') + '.</p>';
     }
+    if (sc.bonus.rule.mode === 'custom' && (sc.bonus.rule.rules || []).length) {
+      h += '<h4>Bonus rules</h4><table><tbody>' + sc.bonus.rule.rules.map((q, n) => '<tr><td>' + esc(q.name || 'Rule ' + (n + 1)) + '<div class="small muted"><code>' + esc(q.when) + '</code></div></td><td>' +
+        (r.finalLetterIdx == null ? '<span class="tag">not known yet</span>' : r.rules.indexOf(q.id) >= 0 ? '<span class="tag up">used</span>' : '<span class="tag">not used</span>') + '</td></tr>').join('') + '</tbody></table>';
+      if (r.finalLetterIdx != null && r.bonusPct) h += '<p class="mt">The rules add ' + num(r.bonusPct, 2) + ' percentage points, giving ' + num(r.finalPercent, 4) + '%.</p>';
+    }
     h += '<p class="mt" style="font-size:18px">Final letter: <b>' + esc(r.finalLetter || '–') + '</b> ' + tagsFor(r) + '</p>';
     dialog(r.name, h);
   }
@@ -1016,12 +1069,12 @@
   function kindOptions(cur) {
     const sc = S.scheme, o = [opt('none', 'Leave unchanged', cur)];
     sc.components.forEach(c => o.push(opt('component:' + c.id, (c.name || c.id) + ' (' + c.id + ')', cur)));
-    o.push(opt('percent', sc.bonus.rule.mode === 'points' ? 'Course grade % before bonus' : 'Course grade %', cur));
-    if (sc.bonus.rule.mode === 'points') o.push(opt('finalPercent', 'Course grade % with bonus', cur));
+    o.push(opt('percent', GB.bonusAddsPercent(sc.bonus.rule) ? 'Course grade % before bonus' : 'Course grade %', cur));
+    if (GB.bonusAddsPercent(sc.bonus.rule)) o.push(opt('finalPercent', 'Course grade % with bonus', cur));
     o.push(opt('letter', sc.bonus.rule.mode === 'none' ? 'Letter grade' : 'Letter before bonus', cur));
     if (sc.bonus.rule.mode !== 'none') o.push(opt('finalLetter', 'Final letter (with bonus)', cur));
     o.push(opt('bonus', 'Total bonus points', cur));
-    if (cur === 'finalPercent' && sc.bonus.rule.mode !== 'points') o.push(opt('finalPercent', 'Course grade % with bonus (not available with this bonus rule)', cur));
+    if (cur === 'finalPercent' && !GB.bonusAddsPercent(sc.bonus.rule)) o.push(opt('finalPercent', 'Course grade % with bonus (not available with this bonus rule)', cur));
     if (cur === 'finalLetter' && sc.bonus.rule.mode === 'none') o.push(opt('finalLetter', 'Final letter with bonus (not available: the bonus rule is off)', cur));
     return o.join('');
   }
@@ -1082,6 +1135,7 @@
     h += '<div class="card"><h3>Your own copy of the results</h3><p class="muted">Every number this page worked out, one row per student, plus a summary of the setup. It works with partial results too. This is for your records: Canvas cannot import it.</p><div class="row mt">' +
       '<button class="btn big" data-act="dlExcel"' + (S.res.students.length ? '' : ' disabled') + '>Download as Excel (.xlsx)</button>' +
       '<button class="btn big" data-act="dlResults"' + (S.res.students.length ? '' : ' disabled') + '>Download as CSV</button></div></div>';
+    h += reportsCard();
     h += '<div class="card"><h3>Importing into Canvas</h3><ol class="how"><li><b>Start from a fresh export.</b> The file holds every column as it was when you exported the gradebook. If someone changed a grade in Canvas after that, uploading this file would put the old value back. ' +
       'If the gradebook may have changed, export it again, add the new export on step 1, and download again.</li>' +
       '<li>In Canvas, open <b>Grades</b>, then <b>Import</b>, and choose the downloaded file.</li>' +
@@ -1090,6 +1144,61 @@
       '<li>Letters only import into a column whose "Display Grade as" is Letter Grade, using letters from that column’s grading scheme.</li>' +
       '<li>Click <b>Save Changes</b>. Students see the new grades according to each column’s posting policy.</li></ol></div>';
     return h;
+  }
+
+  /* ================= build your own export ================= */
+
+  function reportCard(rep, r) {
+    const sc = S.scheme, base = 'scheme.reports.' + r, fields = GB.reportFields(sc);
+    const built = GB.buildReport(stateForEngine(), S.res, rep);
+    const groups = [];
+    fields.forEach(f => { let g = groups.find(x => x.name === f.group); if (!g) groups.push(g = { name: f.group, list: [] }); g.list.push(f); });
+    const kindSel = (c, k) => {
+      const cur = JSON.stringify([c.kind, c.ref || '', c.col || '']), known = fields.some(f => JSON.stringify([f.kind, f.ref, f.col]) === cur);
+      return '<select data-change="repColKind" data-r="' + r + '" data-k="' + k + '" class="' + (known ? '' : 'bad') + '" aria-label="What goes in column ' + (k + 1) + '">' + (known ? '' : opt(cur, 'Choose…', cur)) +
+        groups.map(g => '<optgroup label="' + esc(g.name) + '">' + g.list.map(f => opt(JSON.stringify([f.kind, f.ref, f.col]), f.label, cur)).join('') + '</optgroup>').join('') + '</select>';
+    };
+    const bad = k => built.errors.some(e => e.col === k);
+    let h = '<div class="card"><div class="row mid">' + field('Name of this export', inp(base + '.name', rep.name), 'grow') + btn('Remove this export', 'rmReport', { r }, 'danger right') + '</div>' +
+      '<h4>Columns (' + rep.columns.length + ')</h4><div class="scroll"><table class="cols"><thead><tr><th class="n">#</th><th>Column title</th><th>What goes in it</th><th>Details</th><th></th></tr></thead><tbody>' +
+      rep.columns.map((c, k) => '<tr' + (bad(k) ? ' class="badrow"' : '') + '><td class="n">' + (k + 1) + '</td><td>' + inp(base + '.columns.' + k + '.title', c.title, { ph: 'Title' }) + '</td><td>' + kindSel(c, k) + '</td><td>' +
+        (c.kind === 'formula' ? inp(base + '.columns.' + k + '.formula', c.formula, { cls: 'code wide', ph: 'for example max(MT1, MT2), or FINAL >= 60%' }) +
+          ' <select data-set="' + base + '.columns.' + k + '.as" aria-label="How a number is written">' + opt('number', 'as it is', c.as) + opt('percent', 'times 100, as a %', c.as) + '</select>'
+          : c.kind === 'text' ? inp(base + '.columns.' + k + '.text', c.text, { ph: 'Text for every row' }) : '') + '</td><td class="acts">' +
+        '<button class="btn sm" data-act="repColMove" data-r="' + r + '" data-k="' + k + '" data-by="-1" aria-label="Move column ' + (k + 1) + ' up"' + (k === 0 ? ' disabled' : '') + '>↑</button>' +
+        '<button class="btn sm" data-act="repColMove" data-r="' + r + '" data-k="' + k + '" data-by="1" aria-label="Move column ' + (k + 1) + ' down"' + (k === rep.columns.length - 1 ? ' disabled' : '') + '>↓</button>' +
+        '<button class="btn sm danger" data-act="rmRepCol" data-r="' + r + '" data-k="' + k + '" aria-label="Remove column ' + (k + 1) + '">×</button></td></tr>').join('') +
+      '</tbody></table></div><div class="row mt">' + btn('Add a column', 'addRepCol', { r }) + btn('Start again from the standard columns', 'repStandard', { r }, 'ghost') + '</div>' +
+      '<h4>Rows</h4><div class="sentence">Include <select data-set="' + base + '.rows" class="' + (rep.rows ? '' : 'bad') + '">' + (rep.rows ? '' : opt('', 'Choose…', '')) + opt('upload', 'every student in the upload', rep.rows) + opt('all', 'every student on the class list', rep.rows) +
+      opt('out', 'only students left out of the upload', rep.rows) + opt('changed', 'only students whose letter the bonus changed', rep.rows) + opt('when', 'only students who meet a condition', rep.rows) + '</select>' +
+      (rep.rows === 'when' ? ' ' + inp(base + '.when', rep.when, { cls: 'code wide' + (built.errors.some(e => e.when) ? ' bad' : ''), ph: 'for example GRADE < 70% or FINAL = 0' }) : '') + '</div>' +
+      '<div class="sentence">Sort by <select data-change="repSort" data-r="' + r + '">' + opt('', 'the order of the class list', rep.sortBy == null ? '' : rep.sortBy) +
+      rep.columns.map((c, k) => opt(k, (k + 1) + '. ' + (String(c.title || '').trim() || 'untitled'), rep.sortBy == null ? '' : rep.sortBy)).join('') + '</select>' +
+      (rep.sortBy != null ? ' <label class="row mid" style="gap:6px"><input type="checkbox" data-set="' + base + '.desc"' + (rep.desc ? ' checked' : '') + '> highest first</label>' : '') +
+      ' <span>with</span> ' + inp(base + '.decimals', rep.decimals, { cls: 'num', num: true }) + ' <span>decimal places</span></div>';
+    if (rep.columns.some(c => c.kind === 'formula') || rep.rows === 'when')
+      h += '<details class="nums"><summary>Names you can use in a formula or a condition</summary>' + namesTable(true) + '<p class="small muted mt">' + FORMULA_HELP + ' A test such as <code>FINAL &gt;= 60%</code> is written as yes or no.</p></details>';
+    if (built.errors.length) {
+      h += '<div class="issue block mt"><div class="ico">' + SYM.block() + '</div><div><div class="kind">Needs an answer</div><div class="title">This export cannot be made yet</div><div class="detail"><ul class="plain">' +
+        built.errors.map(e => '<li>' + esc(e.msg) + '</li>').join('') + '</ul></div></div></div>';
+    } else {
+      h += '<p class="mt"><b>' + plural(built.count, 'student') + '</b>, ' + plural(built.head.length, 'column') + '.' +
+        (built.skipped ? ' ' + plural(built.skipped, 'student') + ' left out because the condition cannot be worked out for them yet.' : '') +
+        (S.res.ready ? '' : ' <span class="tag near">not final: questions are still open</span>') + '</p>' +
+        '<div class="scroll mt"><table class="preview"><thead><tr>' + built.head.map(x => '<th>' + esc(x) + '</th>').join('') + '</tr></thead><tbody>' +
+        built.rows.slice(0, 5).map((row, i) => '<tr>' + row.map((c, k) => '<td' + (typeof built.typed[i][k] === 'number' ? ' class="n"' : '') + '>' + esc(c.length > 60 ? c.slice(0, 59) + '…' : c) + '</td>').join('') + '</tr>').join('') +
+        '</tbody></table></div>' + (built.rows.length > 5 ? '<p class="small muted">First 5 rows shown, ' + (built.rows.length - 5) + ' more in the file.</p>' : built.rows.length ? '' : '<p class="small muted">No student matches.</p>');
+    }
+    const off = built.errors.length || !built.count ? ' disabled' : '';
+    return h + '<div class="row mt"><button class="btn big" data-act="dlReport" data-r="' + r + '" data-as="xlsx"' + off + '>Download as Excel (.xlsx)</button>' +
+      '<button class="btn big" data-act="dlReport" data-r="' + r + '" data-as="csv"' + off + '>Download as CSV</button></div></div>';
+  }
+
+  function reportsCard() {
+    const list = S.scheme.reports || [];
+    return '<div class="card"><h3>Build your own export</h3><p class="muted">Choose exactly which columns and which students go into a file, in your order, with your own titles. A column can also be a formula you write. ' +
+      'The export is saved with your setup, so it is there again next term. Like the copy above, it holds student data and Canvas cannot import it.</p><div class="row mt">' +
+      btn(list.length ? 'Add another export' : 'Build an export', 'addReport', {}, list.length ? '' : 'primary') + '</div></div>' + list.map(reportCard).join('');
   }
 
   /* ================= render ================= */
@@ -1158,6 +1267,10 @@
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow'];
+  const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
+  /** A column title that no other column of the export has yet. */
+  const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
   const newId = (prefix, list) => { let n = list.length + 1; while (list.some(x => x.id === prefix + n)) n++; return prefix + n; };
   const colsOf = (kind, n) => (kind === 'c' ? S.scheme.components[n].cols.map(x => x.h) : S.scheme.bonus.items[n].cols);
   function setCols(kind, n, headers) {
@@ -1261,6 +1374,41 @@
     },
     excludeTest: () => { S.roster.students.forEach(s => { if (s.isTest) S.excluded[s.i] = true; }); refresh(); },
     bumpLowest: d => { S.scheme.bonus.rule.bumpLowest = d.v === '1'; refresh(); },
+    addRule: () => { const r = S.scheme.bonus.rule; r.rules = r.rules || []; r.rules.push(blankRule(r.rules)); refresh(); },
+    rmRule: d => { const r = S.scheme.bonus.rule, q = r.rules[Number(d.n)]; forgetAnswers(RULE_ACKS, q.id); r.rules.splice(Number(d.n), 1); refresh(); },
+    ruleMove: d => { const list = S.scheme.bonus.rule.rules, n = Number(d.n), to = n + Number(d.by); if (to < 0 || to >= list.length) return; const q = list.splice(n, 1)[0]; list.splice(to, 0, q); refresh(); },
+    ruleLowest: d => { S.scheme.bonus.rule.rules[Number(d.n)].lowest = d.v === '1'; refresh(); },
+    addReport: () => { const sc = S.scheme; sc.reports = sc.reports || []; sc.reports.push(GB.newReport(sc, newId('x', sc.reports))); refresh(); },
+    rmReport: d => { S.scheme.reports.splice(Number(d.r), 1); refresh(); },
+    repStandard: d => { const rep = S.scheme.reports[Number(d.r)]; rep.columns = GB.standardReportColumns(S.scheme); rep.sortBy = null; refresh(); },
+    addRepCol: d => {
+      // Start with the first thing the export does not show yet, so the new column is never a copy of another one.
+      const rep = S.scheme.reports[Number(d.r)];
+      const f = GB.reportFields(S.scheme).find(x => x.kind !== 'score' && !rep.columns.some(c => c.kind === x.kind && (c.ref || '') === x.ref && (c.col || '') === x.col)) || { kind: 'formula', ref: '', col: '' };
+      const c = { kind: f.kind, ref: f.ref, col: f.col, title: '', formula: '', text: '', as: 'number' };
+      c.title = freeTitle(rep, GB.reportTitle(S.scheme, c));
+      rep.columns.push(c); refresh();
+    },
+    rmRepCol: d => {
+      const rep = S.scheme.reports[Number(d.r)], k = Number(d.k);
+      rep.columns.splice(k, 1);
+      if (rep.sortBy != null) rep.sortBy = rep.sortBy === k ? null : rep.sortBy > k ? rep.sortBy - 1 : rep.sortBy;
+      refresh();
+    },
+    repColMove: d => {
+      const rep = S.scheme.reports[Number(d.r)], k = Number(d.k), to = k + Number(d.by);
+      if (to < 0 || to >= rep.columns.length) return;
+      const c = rep.columns.splice(k, 1)[0]; rep.columns.splice(to, 0, c);
+      if (rep.sortBy === k) rep.sortBy = to; else if (rep.sortBy === to) rep.sortBy = k;
+      refresh();
+    },
+    dlReport: d => {
+      const rep = S.scheme.reports[Number(d.r)], built = GB.buildReport(stateForEngine(), S.res, rep);
+      if (built.errors.length) return;
+      const name = (String(rep.name || 'export').trim().replace(/[^A-Za-z0-9 _-]+/g, '').replace(/\s+/g, '_').slice(0, 40) || 'export') + '_' + (S.res.ready ? '' : 'NOT_FINAL_') + today();
+      if (d.as === 'xlsx') download(name + '.xlsx', GB.buildXlsx(GB.reportSheets(built)), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      else download(name + '.csv', GB.reportCSV(built));
+    },
     showStudents: d => {
       const is = S.res.issues.find(x => x.key === d.key);
       if (!is) return;
@@ -1350,6 +1498,29 @@
     compType: el => { S.scheme.components[Number(el.dataset.n)].type = el.value; S.ui.picker = null; },
     bonusType: el => { S.scheme.bonus.items[Number(el.dataset.n)].type = el.value; S.ui.picker = null; if (S.files[S.scheme.bonus.items[Number(el.dataset.n)].slot]) autoValue(S.scheme.bonus.items[Number(el.dataset.n)].slot); },
     bumpSel: el => { S.scheme.bonus.rule.bumpLowest = el.value === '' ? null : el.value === '1'; },
+    bonusMode: el => {
+      const r = S.scheme.bonus.rule, was = r.mode;
+      r.mode = el.value;
+      if (r.mode !== 'custom') return;
+      r.rules = r.rules || [];
+      if (r.combine !== 'all' && r.combine !== 'first') r.combine = 'all';
+      if (r.rules.length) return;
+      // Start from the rule that was set before, so nothing has to be typed twice.
+      const q = blankRule(r.rules), t = GB.num(String(r.threshold == null ? '' : r.threshold));
+      if (was === 'step' && t != null && !isNaN(t)) { q.when = 'BONUS ' + (r.op === '>=' ? '>=' : '>') + ' ' + t; q.steps = r.steps; q.lowest = r.bumpLowest === true || r.bumpLowest === false ? r.bumpLowest : null; }
+      r.rules.push(q);
+    },
+    ruleThen: el => { const q = S.scheme.bonus.rule.rules[Number(el.dataset.n)]; q.then = el.value; if (q.then === 'up' && (q.steps === '' || q.steps == null)) q.steps = 1; },
+    ruleLowSel: el => { S.scheme.bonus.rule.rules[Number(el.dataset.n)].lowest = el.value === '' ? null : el.value === '1'; },
+    repColKind: el => {
+      const rep = S.scheme.reports[Number(el.dataset.r)], c = rep.columns[Number(el.dataset.k)];
+      const was = GB.reportTitle(S.scheme, c), typed = String(c.title || '').trim();
+      const v = JSON.parse(el.value);
+      c.kind = v[0]; c.ref = v[1]; c.col = v[2];
+      // The title follows the choice until the person types one of their own.
+      if (typed === '' || typed === was || typed.replace(/ \d+$/, '') === was) { c.title = ''; c.title = freeTitle(rep, GB.reportTitle(S.scheme, c) || 'Column'); }
+    },
+    repSort: el => { S.scheme.reports[Number(el.dataset.r)].sortBy = el.value === '' ? null : Number(el.value); },
     pickAll: el => { S.ui.pickAll = el.checked; },
     pickCol: el => {
       const kind = el.dataset.kind, n = Number(el.dataset.n), cur = colsOf(kind, n).slice(), i = cur.indexOf(el.dataset.h);

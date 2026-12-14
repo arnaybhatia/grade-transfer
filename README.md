@@ -30,10 +30,10 @@ All data in this repository, including the built-in sample class and the screens
 | 1. Class list | Drop in the Canvas gradebook export (Grades, Export, Export Entire Gradebook). It is the roster everything is matched against. |
 | 2. Score files | Add each file with scores: the Gradescope course export, a single-assignment export, attendance sheets, sign-in lists. |
 | 3. Course grade | List the parts of the grade (homework, exams, ...) and their weights. A part is either score columns from a file or a formula of other parts. |
-| 4. Bonus | Say where bonus points come from and what they do: nothing, raise the letter past a cutoff, or add to the percentage. |
+| 4. Bonus | Say where bonus points come from and what they do: nothing, raise the letter past a cutoff, add to the percentage, or follow rules you write yourself. |
 | 5. Letter grades | Set the cutoff for each letter and whether to round first. |
 | 6. Review | Class statistics, the grade curve with cutoffs, the letter distribution before and after bonus, the spread of each part, and a sortable table. Click any student to see exactly how their grade was worked out. |
-| 7. Send to Canvas | Choose which result goes into which Canvas column and download the import file. |
+| 7. Send to Canvas | Choose which result goes into which Canvas column and download the import file. You can also build your own export with the columns and students you choose. |
 
 ## It asks instead of guessing
 
@@ -118,8 +118,40 @@ Students are matched on whichever pair of columns lines up best (for example Gra
 - **Columns nobody uses:** score columns in a graded file that no part of the grade uses are listed in a note, so an assignment that is new this term is not overlooked.
 - **Weights:** any percentages. A weight of 0 keeps a part for information only.
 - **Bonus sources:** score columns, a points-per-student sheet, or a count of how many times a student appears in a sign-in list (optionally once per event).
-- **Bonus rule:** raise the letter by N steps past a cutoff (`more than` or `at least`), or add points to the percentage with an optional cap.
+- **Bonus rule:** raise the letter by N steps past a cutoff (`more than` or `at least`), add points to the percentage with an optional cap, or write your own rules (next section).
 - **Letters:** any scale, exact or rounded percentages. A grade exactly on a cutoff gets that letter, and floating-point noise cannot push a grade below a cutoff it actually reached. A percentage shown on screen or written to a file is never rounded up across a cutoff the grade did not reach: 92.996 with an A cutoff of 93 is written as 92.99, not 93, so a percentage written out of 100 agrees with the letter. (If you scale a column to very few points with few decimals, such as out of 1 with one decimal, the written number is too coarse to show the letter either way.) With rounding switched on, the rounded percentage is the grade: it decides the letter and it is the number written to Canvas and to the results files.
+
+## Custom bonus rules
+
+When the two built-in bonus rules are not enough, choose **Custom rules** on the Bonus step. Each rule has a *when* and a *then*:
+
+| When | Then |
+|---|---|
+| `HANDOUTS >= 20 and FINAL > 0` | move the letter up 1 step |
+| `BONUS > 35 or SECTION >= 8` | move the letter up 1 step |
+| `FINAL > 0` | add `min(BONUS / 10, 2)` percentage points to the course grade |
+| `FINAL >= 90%` | make the letter at least A- |
+| `FINAL = 0` | make the letter at most F |
+
+**Names.** Every part of the grade goes by its short name (`HW`, `FINAL`, ...) and every bonus source by the short name you give it in its box (`HANDOUTS`). `GRADE` is the course grade before bonus and `BONUS` is the bonus total. The page lists them all next to the rules. Capital letters matter.
+
+**Shares and points.** A part and `GRADE` are shares, so half is written `50%` (or `0.5`). Bonus names are points, written as plain numbers. Mixing them up is the easiest mistake to make, so the page refuses a rule that compares a share with a plain number above 1 (`FINAL > 50` can never be true: write `FINAL > 50%`) or points with a percentage (`HANDOUTS >= 20%`).
+
+**What you can write.** Compare with `>` `>=` `<` `<=` `=` `!=`; join tests with `and`, `or`, `not` and brackets; use `+ - * /`, `max`, `min`, `avg`, `sum`, `abs`, `round`, `floor`, `ceil` and `if(test, then, otherwise)`.
+
+**Several rules.** You choose whether every rule that fits a student counts, or only the first one from the top (use that for tiers: the highest tier first). Whatever order the rules are listed in, a student's final letter is worked out in the same order: percentage points are added first, then the letter moves up, then "at least" applies, and "at most" applies last, so a cap always holds.
+
+**It still asks instead of guessing.** A rule is never half-applied. The page stops and asks when:
+
+- a rule cannot be read, uses a name that does not exist (it suggests the right spelling), or gives a number where a yes/no test belongs
+- a value a rule needs is not known yet for a student (a file that is not done, an unreadable cell): that student gets no final letter until it is
+- a student with the lowest letter fits a rule that moves the letter up: yes or no, per rule
+- a rule fits every student, fits no student, or can never take effect because a rule above it always applies first
+- an amount comes out negative, so the rule would lower grades, or is written like `2%` (a fiftieth of a percentage point)
+- a student fits an "at least" rule and an "at most" rule that disagree
+- a rule divides by zero for some student
+
+Every confirmation is tied to the rule as written and to the class it was given for: change the rule or replace a file and it is asked again. The Review step shows, for each student, which rules were used, and the results files say so in the Notes column.
 
 ## Saving: three different things
 
@@ -143,7 +175,8 @@ A setup file or work file saved by any released version opens in every later ver
 - Anything a newer version added is filled in with its default when an older file is opened.
 - Older versions asked what to do with a Canvas student who has no row. Now such a student counts as 0, and the page asks for confirmation whenever the same file also has rows that match nobody. Work saved by an older version reopens with those questions.
 - A confirmation saved by an older version did not record what it was about. Where that matters (negative scores, scores above the maximum, cells counted as zero and the like) the question is asked once more.
-- If a file uses a bonus or rounding rule this version does not know, the page says so when it opens the file instead of quietly switching the rule off.
+- If a file uses a bonus or rounding rule this version does not know, the page says so when it opens the file instead of quietly switching the rule off. The same goes for a custom rule or an export column with a setting this version does not know: it is kept in place with nothing chosen, and the page asks.
+- Custom bonus rules and custom exports were added in version 1.7. A setup that uses custom rules, opened in an older version of the page, opens with the bonus switched off and a note saying so.
 - Opening a file from a *newer* version than the page you are using still works: it opens with a note, and anything the older page does not understand is left alone or ignored.
 - A setup file handed to **Open work**, or a work file handed to **Load setup**, is refused with a message naming the right button.
 - **Open work**, **Load setup** and choosing a different class list all ask before they replace what is open, and a file that cannot be opened changes nothing.
@@ -195,6 +228,17 @@ For your own records you can download everything the page worked out, as an Exce
 - **Summary** sheet: class statistics, each part's weight and average, the letter counts, the bonus rule, and any questions that were still open.
 
 The workbook holds values, not formulas, and it works with partial results. Canvas cannot import it; it is for you.
+
+### Build your own export
+
+Under the standard copy on the last step, **Build an export** lets you decide exactly what goes into a file:
+
+- **Columns**, in your order and with your own titles: student name and IDs, section, each part (as a percentage, as points, or what it is out of), any single score column, the course grade, letters before and after bonus, each bonus source, the bonus total, which bonus rules were used, notes, status, the same text on every row, or **a formula you write** with the names and functions described under *Custom bonus rules* (plus `GRADE_WITH_BONUS`). A formula that is a test, such as `FINAL >= 60% and HW >= 50%`, is written as yes or no.
+- **Rows:** every student in the upload, everyone on the class list, only students who were left out, only students whose letter the bonus changed, or only students who meet a condition you write (`GRADE < 70% or FINAL = 0`).
+- **Order:** the class list's order, or sorted by any column. Numbers sort as numbers and empty cells go last.
+- Download as Excel or CSV. You can keep several exports; they are saved with your setup (which still holds no student data), so they are there again next term.
+
+An export is never written with holes it cannot explain: if a column has no title, two columns share a title, a formula cannot be read, or a part it shows no longer exists, the page says which column and the download stays off until it is fixed. A value that is simply not known yet (a file that is not done) is left empty, and the file name says `NOT_FINAL` while questions are open. The course grade columns follow the same rounding rule as the Canvas file, and text that a spreadsheet would run as a formula is written as plain text.
 
 ## Anonymizing a file
 
