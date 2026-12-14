@@ -627,7 +627,7 @@ test('hostile: random garbage never throws and never yields a grade from a non-n
 const fs = require('fs');
 const FIX = path.join(__dirname, 'fixtures');
 const fixture = name => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
-const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386', '38a5d22', '6c3273f'];
+const RELEASES = ['8706b52', '1ce7304', 'c510553', '9229007', 'e0d8386', '38a5d22', '6c3273f', 'e11fb08'];
 const EXPECTED = fixture('expected_sample.json');
 
 /** Rebuild the page's state from a saved session, the way the page does when it opens one. */
@@ -686,7 +686,7 @@ test('compat: a setup file from every released version opens and grades the clas
 
 test('compat: work files and autosaved sessions from released versions reopen with identical grades', () => {
   // Files saved from v1.6.0 on store each confirmation together with what it was about, so they reopen with nothing to ask.
-  const V16 = ['work_6c3273f.json', 'autosave_6c3273f.json'];
+  const V16 = ['work_6c3273f.json', 'autosave_6c3273f.json', 'work_e11fb08.json', 'autosave_e11fb08.json'];
   ['work_9229007.json', 'work_e0d8386.json', 'work_38a5d22.json', 'autosave_1ce7304.json', 'autosave_e0d8386.json', 'autosave_38a5d22.json'].concat(V16).forEach(name => {
     const got = GB.readWork(fixture(name));
     assert.deepStrictEqual(got.notes, [], name);
@@ -708,6 +708,52 @@ test('compat: work files and autosaved sessions from released versions reopen wi
     assert.strictEqual(res.stats.graded, 72, name);
     sameAsExpected(res, name);
   });
+});
+
+test('compat: a setup and a work file saved by v1.7.1 with a custom bonus rule and a custom export keep both', () => {
+  // The same sample class, saved after switching the bonus to custom rules (BONUS > 30, one step, lowest letter: yes)
+  // and building an export with a formula column and a condition on the rows. The grades are the same as ever.
+  const checkScheme = (sc, name) => {
+    assert.strictEqual(sc.bonus.rule.mode, 'custom', name); assert.strictEqual(sc.bonus.rule.combine, 'all', name);
+    assert.deepStrictEqual(sc.bonus.rule.rules, [{ id: 'r1', name: 'Bonus above 30', when: 'BONUS > 30', then: 'up', steps: 1, amount: '', letter: '', lowest: true }], name);
+    assert.strictEqual(sc.bonus.items[0].key, 'HANDOUTS', name);
+    assert.strictEqual(sc.reports.length, 1, name);
+    const rep = sc.reports[0];
+    assert.strictEqual(rep.rows, 'when', name); assert.strictEqual(rep.when, 'GRADE < 70% or FINAL = 0', name);
+    assert.deepStrictEqual(rep.columns[rep.columns.length - 1], { kind: 'formula', ref: '', col: '', title: 'Passed final with handouts', formula: 'FINAL >= 60% and HANDOUTS >= 10', text: '', as: 'number' }, name);
+  };
+  const export_ = (st, res, name) => {
+    const b = GB.buildReport(st, res, st.scheme.reports[0]);
+    assert.deepStrictEqual(b.errors, [], name);
+    assert.strictEqual(b.head[b.head.length - 1], 'Passed final with handouts', name);
+    assert.ok(b.rows.length > 0 && b.rows.length < 72, name + ': only the students who meet the condition');
+    assert.ok(b.rows.every(r => r[b.head.length - 1] === 'yes' || r[b.head.length - 1] === 'no'), name);
+  };
+  // the work file reopens ready, with nothing to ask
+  let raw = fixture('work_e11fb08_custom.json'), before = JSON.stringify(raw);
+  let got = GB.readWork(raw);
+  assert.strictEqual(JSON.stringify(raw), before, 'reading does not change the file contents');
+  assert.deepStrictEqual(got.notes, []);
+  checkScheme(got.session.scheme, 'work');
+  let st = stateFromSession(got.session), res = GB.compute(st);
+  assert.deepStrictEqual(res.issues.filter(i => i.level !== 'info').map(i => i.key), [], 'every answer is still there');
+  assert.ok(res.ready); sameAsExpected(res, 'custom work'); export_(st, res, 'work');
+  // the setup file, used on this term's files
+  raw = fixture('setup_e11fb08_custom.json'); before = JSON.stringify(raw);
+  got = GB.readSetup(raw);
+  assert.strictEqual(JSON.stringify(raw), before); assert.deepStrictEqual(got.notes, []);
+  checkScheme(got.scheme, 'setup');
+  const d = GB.sampleData();
+  st = stateFromSession({ rosterRows: d.canvas, excluded: { 72: true }, scheme: got.scheme,
+    files: { gs: { name: 'a', rows: d.gradescope, manual: {} }, final: { name: 'b', rows: d.final, manual: {} }, sec: { name: 'c', rows: d.sections, manual: {} }, jam: { name: 'd', rows: d.jam, manual: {} } } });
+  res = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(res), ['unmatched:gs', 'unmatched:jam'], 'only this term\'s data questions are open');
+  res.links.gs.unmatched.forEach(r => { st.files.gs.manual[r] = -1; });
+  res.links.jam.unmatched.forEach(r => { st.files.jam.manual[r] = -1; });
+  yesAll(st);
+  res = GB.compute(st);
+  assert.ok(res.ready, JSON.stringify(res.issues.filter(i => i.level !== 'info').map(i => i.key)));
+  sameAsExpected(res, 'custom setup'); export_(st, res, 'setup');
 });
 
 test('compat: what this version saves reads back unchanged, and keeps the fields older versions look for', () => {
