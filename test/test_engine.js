@@ -2331,7 +2331,8 @@ test('custom rules: points added to a share, numbers inside if, and 1 standing f
 test('custom rules: a small amount built from a share is asked about, and a guard before a division works', () => {
   const amt = amount => GB.compute(ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount }]));
   ['GRADE * 5%', 'GRADE * 0.05', '(1 - GRADE) * 0.2', 'FINAL * 2', 'FINAL * 100 / 100'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), ['crule-small:r1'], a); assert.strictEqual(r.ready, false, a); });
-  assert.ok(/0\.05 of a percentage point at most/.test(amt('GRADE * 5%').issues.find(i => i.key === 'crule-small:r1').title));
+  assert.ok(/at most about 0\.05 of a percentage point$/.test(amt('GRADE * 5%').issues.find(i => i.key === 'crule-small:r1').title));
+  assert.ok(/at most about 2 percentage points$/.test(amt('FINAL * 2').issues.find(i => i.key === 'crule-small:r1').title));
   ['(90% - GRADE) * 1', '1 * FINAL', 'FINAL / 1'].forEach(a => assert.deepStrictEqual(blocksOf(amt(a)), ['crule-amount:0'], a + ': times one is still a bare share'));
   ['GRADE * 100 * 5%', 'GRADE * 5', 'FINAL * 2.5', '(1 - GRADE) * 10'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
   // a % number inside an if is still a fraction of a point
@@ -2372,6 +2373,50 @@ test('custom export: only the grade itself follows the grade rounding; other for
   // a formula is written back exactly as its numbers were typed
   const text = src => GB.formulaText(GB.parseFormula(src, { logic: true }));
   assert.strictEqual(text('A >= 33.333333333333% and B > 0.000000001'), 'A >= 33.333333333333% and B > 0.000000001');
+});
+
+/* ---------- v1.7.4: what the fourth independent review found ---------- */
+test('custom rules: a % number anywhere in an amount is asked about, unless the amount is share arithmetic multiplied up', () => {
+  const amt = amount => GB.compute(ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount }]));
+  ['2%', 'min(HANDOUTS / 10, 2%)', 'HANDOUTS * 0.1%', 'HANDOUTS / 10 + 1%', 'HANDOUTS * 2%', 'min(BONUS, 30) * 0.1%', 'if(HANDOUTS >= 25, HANDOUTS / 10, 1%)', 'if(FINAL > 50%, 2%, 1)', 'max(1%, 2%)', 'HANDOUTS * FINAL * 10%'].forEach(a => {
+    const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), ['crule-pct:r1'], a); assert.strictEqual(r.ready, false, a);
+  });
+  const is = amt('min(HANDOUTS / 10, 2%)').issues.find(i => i.key === 'crule-pct:r1');
+  assert.ok(/has 2% in its amount/.test(is.title), is.title); assert.ok(/2% counts as 0\.02/.test(is.detail), is.detail);
+  assert.ok(/adds 2%, which is 0\.02 of a percentage point/.test(amt('2%').issues.find(i => i.key === 'crule-pct:r1').title));
+  // a % that is part of a test, or of share arithmetic that is multiplied up, is how it should be written
+  ['min(HANDOUTS / 10, 2)', 'HANDOUTS * 0.1', 'HANDOUTS / 10 + 1', 'if(FINAL >= 90%, 1, 0)', 'if(FINAL >= 90% and HW >= 50%, 2, 1)', '(90% - GRADE) * 10', 'max(0, 60% - GRADE) * 10', 'GRADE * 100 * 5%']
+    .forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
+  // confirming is for this exact amount
+  const st = ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount: 'HANDOUTS * 0.1%' }]);
+  yesAll(st); assert.strictEqual(GB.compute(st).ready, true);
+  st.scheme.bonus.rule.rules[0].amount = 'HANDOUTS * 0.2%';
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-pct:r1'], 'a changed amount is asked about again');
+});
+
+test('custom rules: a refusal names a way to write the rule that is accepted and means the same', () => {
+  const names = GB.ruleNames(ruleState([]).scheme);
+  const bad = src => { try { GB.checkFormula(src, 'bool', names); return ''; } catch (e) { return e.message; } };
+  assert.ok(/fraction of their maximum, multiply that fraction by 100 as well/.test(bad('avg(HW, HANDOUTS / 30) >= 80%')), bad('avg(HW, HANDOUTS / 30) >= 80%'));
+  assert.strictEqual(bad('avg(HW * 100, HANDOUTS / 30 * 100) >= 80'), '');
+  assert.ok(!/fraction of their maximum/.test(bad('GRADE + BONUS >= 90%')), 'bare points get the short hint');
+  assert.ok(/leave out the \* 100 and compare with 0\.5%/.test(bad('(FINAL - HW) * 100 >= 0.5')), bad('(FINAL - HW) * 100 >= 0.5'));
+  assert.strictEqual(bad('FINAL - HW >= 0.5%'), '');
+  // points compare exactly, however large; shares and percentages keep the letters' allowance
+  const ev = (src, env) => GB.evalFormula(GB.parseFormula(src, { logic: true }), env);
+  assert.strictEqual(ev('A = 1000000', { A: 1000000.000005 }), false); assert.strictEqual(ev('A > 1000000', { A: 1000000.000005 }), true);
+  assert.strictEqual(ev('A >= 28', { A: 27.9999999 }), false); assert.strictEqual(ev('A >= 28', { A: 28 - 1e-12 }), true);
+  assert.strictEqual(ev('A >= 93%', { A: 0.93 - 1e-13 }), true); assert.strictEqual(ev('A * 100 >= 93', { A: 0.93 - 1e-13 }), true);
+  assert.strictEqual(ev('A > 0', { A: 0 }), false); assert.strictEqual(ev('A > 0', { A: 1e-6 }), true);
+});
+
+test('custom export: a formula already in percent cannot also be shown "times 100, as a %"', () => {
+  const st = tiny([part('HW', 'hw', 50, 1000), part('FINAL', 'final', 50, 1000)], [['ID', 'hw', 'final'], ['1', '894', '926'], ['2', '500', '500']]);
+  const c = (formula, as) => ({ kind: 'formula', ref: '', col: '', title: formula + (as || ''), formula, text: '', as: as || 'number' });
+  const errs = cols => GB.buildReport(st, GB.compute(st), { rows: 'upload', decimals: 2, columns: cols }).errors.map(e => e.msg);
+  assert.ok(/already multiplied by 100/.test(errs([c('GRADE * 100', 'percent')])[0]));
+  assert.ok(/already multiplied by 100/.test(errs([c('(HW + FINAL) * 50', 'percent')])[0]));
+  assert.deepStrictEqual(errs([c('GRADE * 100'), c('GRADE', 'percent'), c('FINAL - HW', 'percent'), c('(HW + FINAL) / 2', 'percent'), c('FINAL * 5', 'percent')]), []);
 });
 
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');

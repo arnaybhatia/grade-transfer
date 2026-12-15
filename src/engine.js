@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.3';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.4';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -663,7 +663,8 @@
     };
     const shareOne = (v, k) => say(are(v.names, ' is a share', ' are shares') + ', where 1 means 100%. Write ' + plain(k * 100) + '% to say that, so the number cannot be read as ' + plain(k) + ' points or ' + plain(k) + ' percent');
     const pcPct = (v, k) => say(are(v.names, ' is', ' are') + ' multiplied up to the percent scale here, so the value is already in percent. Write ' + plain(k * 100) + ' without the % sign');
-    const pcSmall = (v, k) => say(are(v.names, ' is', ' are') + ' multiplied up to the percent scale here, so ' + plain(k) + ' means ' + plain(k) + ' percent. Write ' + plain(k * 100) + ' if you mean ' + plain(k * 100) + ' percent');
+    const pcSmall = (v, k) => say(are(v.names, ' is', ' are') + ' multiplied up to the percent scale here, so ' + plain(k) + ' means ' + plain(k) + ' percent. Write ' + plain(k * 100) + ' if you mean ' + plain(k * 100) +
+      ' percent. If ' + plain(k) + ' percent is what you mean, leave out the * 100 and compare with ' + plain(k) + '%');
     const pointsPct = (v, cNode) => {
       const lit = cNode && (cNode.t === 'num' ? cNode : cNode.t === 'neg' && cNode.a.t === 'num' ? cNode.a : null);
       say(are(v.names, ' is', ' are') + ' a number of points, not a percentage. Write ' + (lit ? GB.fmt(lit.v * 100, 6) : 'the number') + ' without the % sign');
@@ -671,7 +672,8 @@
     const twoScales = (big, small) => say(are(big.names, ' is', ' are') + ' multiplied up to the percent scale here and ' + are(small.names, ' is still a share', ' are still shares') +
       ' (100% is 1). Put both on the same scale, for example ' + small.names[0] + ' * 100');
     const mix = (sh, pt, how) => say(are(sh.names, ' is a share', ' are shares') + ' (100% is 1) and ' + are(pt.names, ' is', ' are') + ' a number of points, so ' + how + ' them mixes two scales' +
-      (pt.scaled && isFinite(pt.g) ? ' (one point would count as ' + plain(pt.g * 100) + ' percentage points)' : '') + '. Multiply the share by 100 to work in percent, for example ' + uniq(sh.names)[0] + ' * 100');
+      (pt.scaled && isFinite(pt.g) ? ' (one point would count as ' + plain(pt.g * 100) + ' percentage points)' : '') + '. Multiply the share by 100 to work in percent, for example ' + uniq(sh.names)[0] + ' * 100' +
+      (pt.scaled ? '. If the points are meant as a fraction of their maximum, multiply that fraction by 100 as well' : ''));
     const constMix = k => say('The plain number ' + plain(k) + ' is next to a percentage. Write ' + plain(k) + '% if you mean ' + plain(k) + ' percent');
 
     // A share (or something built from shares) next to a constant, in a comparison (cmp) or in a sum, a largest, an if.
@@ -830,7 +832,7 @@
         if (a == null || b == null) return null;
         // Letters allow 1e-9 on a percentage. Relative to the size of the numbers, that is the same allowance for a
         // grade written as a share (93%) and as a percentage (93), so a rule and the letter agree at a cutoff.
-        const tol = 1e-11 * Math.max(1, Math.abs(a), Math.abs(b));
+        const tol = 1e-11 * Math.min(100, Math.max(1, Math.abs(a), Math.abs(b)));
         switch (ast.op) {
           case '>': return a > b + tol;
           case '>=': return a + tol >= b;
@@ -1454,15 +1456,23 @@
             const got = GB.checkFormula(q.amount, 'num', names);
             info.amount = got;
             const sc0 = got.scale, typed = String(q.amount).trim();
+            // every number written with % that is part of the amount itself (not of a test inside an if)
+            const pctLits = [];
+            (function walk(x) { if (!x || x.t === 'cmp') return; if (x.t === 'num' && x.pct) pctLits.push(typeof x.src === 'string' ? x.src : GB.fmt(x.v * 100, 6) + '%'); walk(x.a); walk(x.b); (x.args || []).forEach(walk); })(got.ast);
             // A share on its own (FINAL, 90% - GRADE) is at most about one percentage point: the * 100 is missing.
             if (sc0.kind === 'share' && !sc0.scaled) fail('crule-amount', 'What "' + label + '" adds is a share, not a number of percentage points',
               'The amount is in percentage points of the course grade. ' + typed + ' is a share (100% is 1), so it would add about one point at most. Multiply it by 100: (' + typed + ') * 100');
             // A share times a small number (GRADE * 5%, FINAL * 2): possible, and also what a forgotten * 100 looks like.
-            else if (sc0.kind === 'share' && isFinite(sc0.hi) && sc0.hi <= 2 + 1e-9) add('warn', 'bonus', 'crule-small:' + q.id, '"' + label + '" can add ' + GB.fmt(sc0.hi, 4) + ' of a percentage point at most',
-              'The amount ' + typed + ' is built from a share (100% is 1), so it stays that small for every student. If you meant percent of the grade, multiply by 100. Confirm if this small amount is what you mean.', Object.assign({ sig: [typed] }, where));
-            // "2%" is 0.02 of a percentage point: almost certainly meant as 2
-            else if (sc0.kind === 'const' && sc0.unit === 'pct') add('warn', 'bonus', 'crule-pct:' + q.id, '"' + label + '" adds ' + typed + (sc0.val != null ? ', which is ' + GB.fmt(sc0.val, 6) + ' of a percentage point' : ', and a number written with % is a fraction of a percentage point'),
-              'The amount is already in percentage points: write 2 to add two points to the course grade. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount)] }, where));
+            else if (sc0.kind === 'share' && isFinite(sc0.hi) && sc0.hi <= 2 + 1e-9) add('warn', 'bonus', 'crule-small:' + q.id,
+              '"' + label + '" can add at most about ' + GB.fmt(sc0.hi, 4) + (sc0.hi < 1 - 1e-9 ? ' of a percentage point' : sc0.hi <= 1 + 1e-9 ? ' percentage point' : ' percentage points'),
+              'The amount ' + typed + ' is built from a share (100% is 1), so it stays about that small for every student. If you meant percent of the grade, multiply by 100. Confirm if this small amount is what you mean.', Object.assign({ sig: [typed] }, where));
+            // "2%" is 0.02 of a percentage point: almost certainly meant as 2. The same goes for min(HANDOUTS / 10, 2%),
+            // HANDOUTS * 0.1% and HANDOUTS / 10 + 1%. Only share arithmetic that is then multiplied up, such as
+            // (90% - GRADE) * 100, uses a % number as it should.
+            else if (pctLits.length && sc0.kind !== 'share') add('warn', 'bonus', 'crule-pct:' + q.id,
+              sc0.kind === 'const' && sc0.val != null && got.ast.t !== 'call' ? '"' + label + '" adds ' + typed + ', which is ' + GB.fmt(sc0.val, 6) + ' of a percentage point'
+                : '"' + label + '" has ' + pctLits.slice(0, 3).join(', ') + ' in its amount, and a number written with % is a fraction of a percentage point',
+              'The amount is already in percentage points: write 2 to add two points to the course grade, not 2%. Here ' + pctLits[0] + ' counts as ' + GB.fmt(Number(pctLits[0].replace('%', '')) / 100, 6) + '. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount)] }, where));
           } catch (e) { fail('crule-amount', 'How many percentage points "' + label + '" adds cannot be used', e.message + '.'); }
         } else if (q.then === 'atleast' || q.then === 'atmost') {
           const want = String(q.letter == null ? '' : q.letter).trim();
@@ -2258,7 +2268,11 @@
         else if (c.kind !== 'part' && x.type === 'formula') fail('"' + label + '" asks for points of "' + (x.name || x.id) + '", which is a formula and has none.');
         else if (c.kind === 'score' && !(x.cols || []).some(k => k.h === c.col)) fail('"' + label + '" shows the score column "' + String(c.col).slice(0, 40) + '", which "' + (x.name || x.id) + '" no longer uses.');
       } else if (c.kind === 'bonusItem' && !sc.bonus.items.some(b => b.id === c.ref)) fail('"' + label + '" shows a bonus source that no longer exists. Choose what goes in it again.');
-      else if (c.kind === 'formula') p.f = readFormula(c.formula, 'any', where, 'The formula of "' + label + '"');
+      else if (c.kind === 'formula') {
+        p.f = readFormula(c.formula, 'any', where, 'The formula of "' + label + '"');
+        if (p.f && c.as === 'percent' && p.f.scale && p.f.scale.kind === 'share' && isFinite(p.f.scale.hi) && p.f.scale.hi >= 20)
+          fail('"' + label + '" is already multiplied by 100 in its formula, so showing it "times 100, as a %" would multiply it twice. Choose "as it is", or take the * 100 out of the formula.');
+      }
       return p;
     });
     const rowsKind = REPORT_ROWS.indexOf(rep.rows) >= 0 ? rep.rows : null;
