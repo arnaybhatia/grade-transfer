@@ -1267,7 +1267,7 @@
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
-  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part', 'crule-small', 'crule-tiny'];
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part', 'crule-small', 'crule-tiny', 'crule-same'];
   const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
   /** A column title that no other column of the export has yet. */
   const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
@@ -1425,8 +1425,10 @@
     ruleWho: d => {
       const n = Number(d.n), who = S.res.ruleWho && S.res.ruleWho[n], q = S.scheme.bonus.rule.rules[n];
       if (!who || !q) return;
+      const adds = (S.res.ruleAdds && S.res.ruleAdds[n]) || {};
       dialog('Who "' + (q.name || 'Rule ' + (n + 1)) + '" fits', '<p class="muted">' + esc(String(q.when).trim()) + '</p><ul>' + who.map(i => { const r = S.res.students[i], st = S.roster.students[i];
-        return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') + '</span></li>'; }).join('') + '</ul>');
+        return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') +
+          (q.then === 'points' && typeof adds[i] === 'number' ? ' \u00b7 ' + (adds[i] >= 0 ? '+' : '') + esc(GB.fmt(adds[i], 2)) + (Math.abs(adds[i]) === 1 ? ' point' : ' points') : '') + '</span></li>'; }).join('') + '</ul>');
     },
     showStudents: d => {
       const is = S.res.issues.find(x => x.key === d.key);

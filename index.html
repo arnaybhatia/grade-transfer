@@ -361,7 +361,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.5';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.6';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -1783,6 +1783,9 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
     const custom = rule.mode === 'custom';
     const cRules = custom && Array.isArray(rule.rules) ? rule.rules : [];
     const ruleInfo = [], ruleDeps = [];
+    // What the names in a rule stand for: every part (a formula part and GRADE depend on the others) and every bonus source.
+    const ruleDefs = [(sc.components || []).map(c => c && [c.id, c.type, c.slot, c.cols, c.denom, c.drop, c.formula, c.weight]),
+      ((sc.bonus && sc.bonus.items) || []).map(b => b && [b.id, b.key, b.type, b.slot, b.cols, b.valueHeader, b.distinctHeader, b.scale]), sc.rounding];
     const ruleLabel = n => (cRules[n].name || 'Rule ' + (n + 1));
     let customOk = true;
     if (custom) {
@@ -1794,7 +1797,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
       const idSeen2 = dict();
       cRules.forEach((q, n) => {
         const where = { rule: n }, label = ruleLabel(n);
-        const info = ruleInfo[n] = { ok: true, ast: null, vars: [], amount: null, idx: null, steps: null, clauses: [] };
+        const info = ruleInfo[n] = { ok: true, ast: null, vars: [], amount: null, idx: null, steps: null, clauses: [], parts: [] };
         const fail = (key, title, detail) => { add('block', 'bonus', key + ':' + n, title, detail, where); info.ok = false; customOk = false; };
         if (!q || typeof q !== 'object' || !okId(q.id) || idSeen2[q.id]) { fail('crule-id', '"' + label + '" is damaged', 'Remove it and add it again.'); return; }
         idSeen2[q.id] = true;
@@ -1814,6 +1817,17 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
           try {
             const got = GB.checkFormula(q.amount, 'num', names);
             info.amount = got;
+            // Every test inside the amount, and every min / max against a fixed number, to see later whether one of them
+            // comes out the same for everyone the rule is used for: if(HANDOUTS >= 200, 2, 1), min(HANDOUTS, 2).
+            (function walk(x) {
+              if (!x) return;
+              if (x.t === 'cmp') info.parts.push({ cmp: true, node: x, text: GB.formulaText(x), yes: 0, no: 0, bad: false });
+              else if (x.t === 'call' && (x.fn === 'min' || x.fn === 'max')) {
+                const fixed = (x.args || []).filter(a => !GB.formulaVars(a).length);
+                if (fixed.length && fixed.length < x.args.length) info.parts.push({ cmp: false, node: x, text: GB.formulaText(x), fixed, hit: 0, seen: 0, bad: false, val: null });
+              }
+              walk(x.a); walk(x.b); (x.args || []).forEach(walk);
+            })(got.ast);
             const sc0 = got.scale, typed = String(q.amount).trim();
             // every number written with % that is part of the amount itself (not of a test inside an if)
             const pctLits = [];
@@ -1830,7 +1844,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
             // A share times a small number (GRADE * 5%, FINAL * 2): possible, and also what a forgotten * 100 looks like.
             else if (sc0.kind === 'share' && isFinite(sc0.hi) && sc0.hi <= 2 + 1e-9 && (info.asked = true)) add('warn', 'bonus', 'crule-small:' + q.id,
               '"' + label + '" can add at most about ' + GB.fmt(sc0.hi, 4) + (sc0.hi < 1 - 1e-9 ? ' of a percentage point' : sc0.hi <= 1 + 1e-9 ? ' percentage point' : ' percentage points'),
-              'The amount ' + typed + ' is built from a share (100% is 1), so it stays about that small for every student. If you meant percent of the grade, multiply by 100. Confirm if this small amount is what you mean.', Object.assign({ sig: [typed] }, where));
+              'The amount ' + typed + ' is built from a share (100% is 1), so it stays about that small for every student. If you meant percent of the grade, multiply by 100. Confirm if this small amount is what you mean.', Object.assign({ sig: [typed, ruleDefs] }, where));
             // "2%" is 0.02 of a percentage point: almost certainly meant as 2. The same goes for min(HANDOUTS / 10, 2%),
             // HANDOUTS * 0.1% and HANDOUTS / 10 + 1%. Only share arithmetic that is then multiplied up, such as
             // (90% - GRADE) * 100, uses a % number as it should.
@@ -1839,11 +1853,11 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
             else if (!pctLits.length && sc0.kind === 'points' && sc0.g <= 0.01 + 1e-12 && (info.asked = true)) add('warn', 'bonus', 'crule-tiny:' + q.id,
               '"' + label + '" adds ' + GB.fmt(sc0.g, 6) + ' of a percentage point for each point',
               'The amount ' + typed + ' is in percentage points of the course grade: BONUS / 10 adds one point of grade for ten bonus points. Here a hundred points or more are needed for one point of grade. If you meant percent, the amount is about 100 times too small. Confirm if this is what you mean.',
-              Object.assign({ sig: [typed] }, where));
+              Object.assign({ sig: [typed, ruleDefs] }, where));
             else if (pctLits.length && sc0.kind !== 'share' && (info.asked = true)) add('warn', 'bonus', 'crule-pct:' + q.id,
               sc0.kind === 'const' && sc0.val != null && got.ast.t !== 'call' ? '"' + label + '" adds ' + typed + ', which is ' + GB.fmt(sc0.val, 6) + ' of a percentage point'
                 : '"' + label + '" has ' + pctLits.slice(0, 3).join(', ') + ' in its amount, and a number written with % is a fraction of a percentage point',
-              'The amount is already in percentage points: write 2 to add two points to the course grade, not 2%. Here ' + pctLits[0] + ' counts as ' + GB.fmt(Number(pctLits[0].replace('%', '')) / 100, 6) + '. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount)] }, where));
+              'The amount is already in percentage points: write 2 to add two points to the course grade, not 2%. Here ' + pctLits[0] + ' counts as ' + GB.fmt(Number(pctLits[0].replace('%', '')) / 100, 6) + '. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount), ruleDefs] }, where));
           } catch (e) { fail('crule-amount', 'How many percentage points "' + label + '" adds cannot be used', e.message + '.'); }
         } else if (q.then === 'atleast' || q.then === 'atmost') {
           const want = String(q.letter == null ? '' : q.letter).trim();
@@ -1859,7 +1873,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
     const lowest = scale.length - 1;
     let bumpLowestAffected = 0;
     // per custom rule: who it fits, who it is used for, who could not be decided, and what needs asking
-    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], big: [], most: 0, error: '', paid: 0, top: 0 }));
+    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], big: [], most: 0, error: '', paid: 0, top: 0, adds: dict() }));
     const sumBig = []; let sumMost = 0;          // students whose rules add more than BIG_AMOUNT together, though no rule does alone
     const ruleClash = [];
     let ruleJudged = 0;             // students every rule could be decided for
@@ -2027,7 +2041,18 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
             extra += a;
             if (a < -EPS && count) ruleStats[n].negative.push(s.i);
             if (a > BIG_AMOUNT + EPS) oneBig = true;
-            if (count) { ruleStats[n].paid++; ruleStats[n].top = Math.max(ruleStats[n].top, a); }
+            if (count) {
+              ruleStats[n].paid++; ruleStats[n].top = Math.max(ruleStats[n].top, a); ruleStats[n].adds[s.i] = a;
+              ruleInfo[n].parts.forEach(c => {
+                try {
+                  const v = GB.evalFormula(c.node, env2);
+                  if (c.cmp) { if (v === true) c.yes++; else if (v === false) c.no++; return; }
+                  if (typeof v !== 'number') return;
+                  c.seen++;
+                  if (c.fixed.some(k => { const kv = GB.evalFormula(k, env2); return typeof kv === 'number' && Math.abs(kv - v) <= 1e-9 * Math.max(1, Math.abs(kv)); })) { c.hit++; c.val = v; }
+                } catch (e) { c.bad = true; }
+              });
+            }
             if (a > BIG_AMOUNT + EPS && count) { ruleStats[n].big.push(s.i); ruleStats[n].most = Math.max(ruleStats[n].most, a); }
           });
           if (!unknown && count && !oneBig && extra > BIG_AMOUNT + EPS) { sumBig.push(s.i); sumMost = Math.max(sumMost, extra); }
@@ -2173,14 +2198,13 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
     /* ---- custom rules: what the class as a whole says about each one ---- */
     out.ruleStats = ruleStats.map(x => ({ fits: x.fits.length, used: x.used.length, unknown: x.unknown }));
     out.ruleWho = ruleStats.map(x => x.fits.slice());        // who each rule fits, for the page's "Show who"
+    out.ruleAdds = ruleStats.map(x => x.adds);               // student index -> percentage points a rule added
     if (custom && bonusOk && customOk) {
       const judgeable = active.filter(s => !s.isTest).length;
       const all = judgeable > 0 && ruleJudged === judgeable;        // every student's rules could be decided
       cRules.forEach((q, n) => {
         const x = ruleStats[n], where = { rule: n }, label = ruleLabel(n);
-        // What the names in a rule stand for: every part (a formula part and GRADE depend on the others) and every bonus source.
-        const defs = [comps.map(c => [c.id, c.type, c.slot, c.cols, c.denom, c.drop, c.formula, c.weight]),
-          sc.bonus.items.map(b => [b.id, b.key, b.type, b.slot, b.cols, b.valueHeader, b.distinctHeader, b.scale]), sc.rounding];
+        const defs = ruleDefs;
         const what = [q.when, q.then, q.steps, q.amount, q.letter, rule.combine, defs];
         if (x.error) add('block', 'bonus', 'crule-eval:' + n, '"' + label + '" cannot be worked out for at least one student', x.error + '.', where);
         if (x.atLowest.length) add('block', 'bonus', 'crule-lowest:' + n, x.atLowest.length + ' student(s) have the lowest letter (' + scale[lowest].letter + ') and fit "' + label + '"',
@@ -2192,11 +2216,20 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
           Object.assign({ students: x.big, sig: [what, x.big, GB.fmt(x.most, 6)] }, where));
         // An amount that is a fraction of a point for everyone it is used for: 0.02, BONUS / 100, HANDOUTS / 1000. The amount
         // is in percentage points, so this is what "2%" or "1% per bonus point" looks like when written as a share.
-        if (q.then === 'points' && ruleInfo[n].ok && !ruleInfo[n].asked && !x.error && x.paid && !x.negative.length && x.top < TINY_AMOUNT - EPS)
+        const tiny = q.then === 'points' && ruleInfo[n].ok && !ruleInfo[n].asked && !x.error && x.paid && !x.negative.length && x.top < TINY_AMOUNT - EPS;
+        if (tiny)
           add('warn', 'bonus', 'crule-tiny:' + q.id, x.top <= EPS ? '"' + label + '" adds nothing to any student' : '"' + label + '" adds at most ' + GB.fmt(x.top, 4) + ' of a percentage point to any student',
             'The amount ' + String(q.amount).trim() + ' is in percentage points of the course grade: 2 adds two points, and 0.02 or BONUS / 100 adds a small fraction of one point. ' +
             (x.top <= EPS ? 'For the ' + x.paid + ' student(s) this rule is used for it comes out as 0. ' : 'If you meant percent, the amount is about 100 times too small. ') + 'Confirm if this is what you mean.',
             Object.assign({ sig: [what, GB.fmt(x.top, 6), x.paid] }, where));
+        // A test inside the amount, or a min / max against a fixed number, that comes out the same for every student the
+        // rule is used for: everyone gets the same branch. A typo in a tier looks exactly like this.
+        const same = q.then === 'points' && ruleInfo[n].ok && !ruleInfo[n].asked && !x.error && !tiny && x.paid > 1
+          ? ruleInfo[n].parts.filter(c => !c.bad && (c.cmp ? c.yes === x.paid || c.no === x.paid : c.seen === x.paid && c.hit === x.paid)) : [];
+        if (same.length) add('warn', 'bonus', 'crule-same:' + q.id, 'Part of what "' + label + '" adds is the same for every student',
+          same.map(c => '"' + c.text + '" ' + (c.cmp ? 'is ' + (c.yes === x.paid ? 'true' : 'false') : 'comes out as ' + GB.fmt(c.val, 4)) + ' for all ' + x.paid + ' students the rule is used for').join('; ') +
+          '. So that part of the amount ' + String(q.amount).trim() + ' makes no difference between them. That can be right in this class, and it is also what a wrong number looks like (200 where 20 was meant, HANDOUTS where HANDOUTS / 10 was meant). Confirm that the amount is written as you mean it.',
+          Object.assign({ sig: [what, x.paid, same.map(c => [c.text, c.cmp ? c.yes === x.paid : GB.fmt(c.val, 6)])] }, where));
         if (!all) return;
         if (x.fits.length === judgeable) add('warn', 'bonus', 'crule-all:' + q.id, '"' + label + '" fits every student',
           'All ' + judgeable + ' students meet "' + String(q.when).trim() + '". Confirm only if the rule is meant for everyone.', Object.assign({ sig: [what, judgeable] }, where));
@@ -4324,7 +4357,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
   const today = () => { const d = new Date(), p = n => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
   /** Forget the answers given about a part or bonus source that is being removed, so a later one with the same short name starts clean. */
   const forgetAnswers = (kinds, id) => { Object.keys(S.scheme.acks || {}).forEach(k => { const seg = k.split(':'); if (kinds.indexOf(seg[0]) >= 0 && seg[1] === id) delete S.scheme.acks[k]; }); };
-  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part', 'crule-small', 'crule-tiny'];
+  const RULE_ACKS = ['crule-all', 'crule-nobody', 'crule-neg', 'crule-pct', 'crule-shadow', 'crule-big', 'crule-part', 'crule-small', 'crule-tiny', 'crule-same'];
   const blankRule = list => ({ id: newId('r', list), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: null });
   /** A column title that no other column of the export has yet. */
   const freeTitle = (rep, want) => { let t = want, k = 2; while (rep.columns.some(c => String(c.title).trim().toLowerCase() === t.toLowerCase())) t = want + ' ' + k++; return t; };
@@ -4482,8 +4515,10 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
     ruleWho: d => {
       const n = Number(d.n), who = S.res.ruleWho && S.res.ruleWho[n], q = S.scheme.bonus.rule.rules[n];
       if (!who || !q) return;
+      const adds = (S.res.ruleAdds && S.res.ruleAdds[n]) || {};
       dialog('Who "' + (q.name || 'Rule ' + (n + 1)) + '" fits', '<p class="muted">' + esc(String(q.when).trim()) + '</p><ul>' + who.map(i => { const r = S.res.students[i], st = S.roster.students[i];
-        return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') + '</span></li>'; }).join('') + '</ul>');
+        return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') +
+          (q.then === 'points' && typeof adds[i] === 'number' ? ' \u00b7 ' + (adds[i] >= 0 ? '+' : '') + esc(GB.fmt(adds[i], 2)) + (Math.abs(adds[i]) === 1 ? ' point' : ' points') : '') + '</span></li>'; }).join('') + '</ul>');
     },
     showStudents: d => {
       const is = S.res.issues.find(x => x.key === d.key);

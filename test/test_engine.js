@@ -2385,8 +2385,8 @@ test('custom rules: a % number anywhere in an amount is asked about, unless the 
   assert.ok(/has 2% in its amount/.test(is.title), is.title); assert.ok(/2% counts as 0\.02/.test(is.detail), is.detail);
   assert.ok(/adds 2%, which is 0\.02 of a percentage point/.test(amt('2%').issues.find(i => i.key === 'crule-pct:r1').title));
   // a % that is part of a test, or of share arithmetic that is multiplied up, is how it should be written
-  ['min(HANDOUTS / 10, 2)', 'HANDOUTS * 0.1', 'HANDOUTS / 10 + 1', 'if(FINAL >= 90%, 1, 0)', 'if(FINAL >= 90% and HW >= 50%, 2, 1)', '(90% - GRADE) * 10', 'max(0, 60% - GRADE) * 10', 'GRADE * 100 * 5%']
-    .forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
+  ['min(HANDOUTS / 10, 3)', 'HANDOUTS * 0.1', 'HANDOUTS / 10 + 1', 'if(FINAL >= 90%, 1, 0)', 'if(FINAL >= 90% and HW >= 50%, 2, 1)', '(90% - GRADE) * 10', 'max(0, 60% - GRADE) * 10', 'GRADE * 100 * 5%']
+    .forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r).filter(k => /pct|small|tiny/.test(k)), [], a); });
   // confirming is for this exact amount
   const st = ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount: 'HANDOUTS * 0.1%' }]);
   yesAll(st); assert.strictEqual(GB.compute(st).ready, true);
@@ -2433,7 +2433,7 @@ test('custom rules: an amount that is a fraction of a point for everyone is aske
   assert.ok(/adds 0\.01 of a percentage point for each point/.test(rich('BONUS / 100').issues.find(i => i.key === 'crule-tiny:r1').title));
   assert.deepStrictEqual(warnsOf(rich('BONUS / 50')), [], 'two hundredths a point is a choice, not a slip');
   // half a point and more is an ordinary amount
-  ['0.5', '1', 'HANDOUTS / 20', 'HANDOUTS * 0.05', 'min(HANDOUTS / 10, 2)', 'if(FINAL >= 90%, 1, 0.5)'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
+  ['0.5', '1', 'HANDOUTS / 20', 'HANDOUTS * 0.05', 'min(HANDOUTS / 10, 3)', 'if(FINAL >= 90%, 1, 0.5)'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
   // one question per amount: the % question and the share question are not doubled by this one
   assert.deepStrictEqual(warnsOf(amt('2%')), ['crule-pct:r1']); assert.deepStrictEqual(warnsOf(amt('GRADE * 5%')), ['crule-small:r1']);
   // confirmed for this amount and these students; a different amount is asked about again
@@ -2454,6 +2454,58 @@ test('custom rules: rules that together add more than ten points are asked about
   assert.ok(warnsOf(two('8', '8', 'first')).indexOf('crule-sum') < 0, 'tiers where only the first counts add 8');
   assert.deepStrictEqual(warnsOf(two('5', '5')), [], 'ten together is not more than ten');
   assert.ok(warnsOf(two('12', '1')).indexOf('crule-sum') < 0, 'a rule that is large on its own has its own question');
+});
+
+/* ---------- v1.7.6: what the sixth independent review found ---------- */
+function class12(rules, combine) {
+  // twelve made-up students: grade 50..94%, handouts 0..30
+  const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const st = tiny([part('HW', 'hw', 50, 100), part('FINAL', 'final', 50, 100)], [['ID', 'hw', 'final']].concat(ids.map(i => [String(i), String(46 + 4 * i), String(46 + 4 * i)])),
+    [['Student', 'ID'], ['    Points Possible', '']].concat(ids.map(i => ['S' + i + ', X', String(i)])));
+  st.scheme.slots.push({ id: 's2', label: 'Handouts', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: null });
+  load(st, 's2', [['ID', 'pts']].concat(ids.map(i => [String(i), String([0, 2, 5, 8, 10, 12, 15, 18, 20, 24, 27, 30][i - 1])])));
+  st.scheme.bonus.items = [{ id: 'b1', key: 'HANDOUTS', name: 'Handouts', type: 'lookup', slot: 's2', cols: [], valueHeader: 'pts', distinctHeader: null, scale: 1 }];
+  st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: combine || 'all', rules: rules.map((q, n) => Object.assign({ id: 'r' + (n + 1), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: true }, q)) });
+  st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }]; st.scheme.acks['eletter:final'] = true;
+  return st;
+}
+test('custom rules: a test or a cap inside an amount that is the same for everyone is asked about', () => {
+  const amt = (amount, when) => GB.compute(class12([{ when: when || 'HANDOUTS >= 10', then: 'points', amount }]));
+  ['if(GRADE >= 0.95%, 2, 1)', 'if(HANDOUTS >= 200, 2, 1)', 'if(HANDOUTS >= 250, 3, if(HANDOUTS >= 15, 2, 1))', 'min(HANDOUTS, 2)', 'max(HANDOUTS / 50, 1)', 'if(HANDOUTS >= 20, 2, 1) + if(FINAL > 0, 1, 0)'].forEach(a => {
+    const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), ['crule-same:r1'], a); assert.strictEqual(r.ready, false, a);
+  });
+  let is = amt('if(HANDOUTS >= 250, 3, if(HANDOUTS >= 15, 2, 1))').issues.find(i => i.key === 'crule-same:r1');
+  assert.ok(/"HANDOUTS >= 250" is false for all 8 students the rule is used for/.test(is.detail), is.detail); assert.ok(!/HANDOUTS >= 15/.test(is.detail.split('. So that part')[0]), 'only the stuck test is named');
+  is = amt('min(HANDOUTS, 2)').issues.find(i => i.key === 'crule-same:r1');
+  assert.ok(/"min\(HANDOUTS, 2\)" comes out as 2 for all 8 students/.test(is.detail), is.detail);
+  // tiers and caps that do tell students apart are left alone
+  ['if(HANDOUTS >= 20, 2, 1)', 'if(HANDOUTS >= 25, 3, if(HANDOUTS >= 15, 2, 1))', 'min(HANDOUTS / 10, 2)', 'max(1, HANDOUTS / 10)', 'if(GRADE >= 80%, 2, 1)', 'HANDOUTS / 10', '2']
+    .forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); assert.strictEqual(r.ready, true, a); });
+  // counted over the students the rule is used for, not the class: with when HANDOUTS >= 20 the cap is reached by all four
+  assert.deepStrictEqual(warnsOf(amt('min(HANDOUTS / 10, 2)', 'HANDOUTS >= 20')), ['crule-same:r1']);
+  // one question per amount
+  assert.deepStrictEqual(warnsOf(amt('min(HANDOUTS / 10, 2%)')), ['crule-pct:r1']); assert.deepStrictEqual(warnsOf(amt('if(HANDOUTS >= 200, 0.02, 0)')), ['crule-tiny:r1']);
+  // confirmed for this class; asked again when the data behind it changes
+  const st = class12([{ when: 'HANDOUTS >= 10', then: 'points', amount: 'if(HANDOUTS >= 28, 2, 1)' }]);
+  assert.strictEqual(GB.compute(st).ready, true);
+  load(st, 's2', [['ID', 'pts']].concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(i => [String(i), String(i + 8)])));
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-same:r1']);
+  yesAll(st); assert.strictEqual(GB.compute(st).ready, true);
+  load(st, 's2', [['ID', 'pts']].concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(i => [String(i), String(i + 8)])));
+  assert.ok(warnsOf(GB.compute(st)).indexOf('crule-same:r1') >= 0, 'one student fewer: asked again');
+  // the points each rule added are there for the page to show
+  const r = amt('if(HANDOUTS >= 20, 2, 1)');
+  assert.deepStrictEqual(Object.keys(r.ruleAdds[0]).map(Number), r.ruleWho[0]); assert.deepStrictEqual(r.ruleWho[0].map(i => r.ruleAdds[0][i]), [1, 1, 1, 1, 2, 2, 2, 2]);
+});
+
+test('custom rules: a confirmed amount question comes back when the bonus source behind it changes', () => {
+  ['HANDOUTS / 100', 'HANDOUTS * 1%', 'GRADE * 5%'].forEach(amount => {
+    const st = class12([{ when: 'HANDOUTS >= 10', then: 'points', amount }]);
+    const key = warnsOf(GB.compute(st))[0]; assert.ok(/^crule-(tiny|pct|small):r1$/.test(key), amount + ' ' + key);
+    yesAll(st); assert.strictEqual(GB.compute(st).ready, true, amount);
+    st.scheme.bonus.items[0].scale = 0.1;
+    assert.deepStrictEqual(warnsOf(GB.compute(st)).filter(k => k === key), [key], amount + ': a changed multiplier asks again');
+  });
 });
 
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');
