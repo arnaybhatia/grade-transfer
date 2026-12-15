@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.6';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.7';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -1463,10 +1463,10 @@
             // comes out the same for everyone the rule is used for: if(HANDOUTS >= 200, 2, 1), min(HANDOUTS, 2).
             (function walk(x) {
               if (!x) return;
-              if (x.t === 'cmp') info.parts.push({ cmp: true, node: x, text: GB.formulaText(x), yes: 0, no: 0, bad: false });
+              if (x.t === 'cmp') info.parts.push({ cmp: true, node: x, text: GB.formulaText(x), yes: 0, no: 0, seen: 0 });
               else if (x.t === 'call' && (x.fn === 'min' || x.fn === 'max')) {
                 const fixed = (x.args || []).filter(a => !GB.formulaVars(a).length);
-                if (fixed.length && fixed.length < x.args.length) info.parts.push({ cmp: false, node: x, text: GB.formulaText(x), fixed, hit: 0, seen: 0, bad: false, val: null });
+                if (fixed.length && fixed.length < x.args.length) info.parts.push({ cmp: false, node: x, text: GB.formulaText(x), fixed, hit: 0, seen: 0, val: null });
               }
               walk(x.a); walk(x.b); (x.args || []).forEach(walk);
             })(got.ast);
@@ -1685,15 +1685,33 @@
             if (a > BIG_AMOUNT + EPS) oneBig = true;
             if (count) {
               ruleStats[n].paid++; ruleStats[n].top = Math.max(ruleStats[n].top, a); ruleStats[n].adds[s.i] = a;
-              ruleInfo[n].parts.forEach(c => {
-                try {
-                  const v = GB.evalFormula(c.node, env2);
-                  if (c.cmp) { if (v === true) c.yes++; else if (v === false) c.no++; return; }
-                  if (typeof v !== 'number') return;
-                  c.seen++;
-                  if (c.fixed.some(k => { const kv = GB.evalFormula(k, env2); return typeof kv === 'number' && Math.abs(kv - v) <= 1e-9 * Math.max(1, Math.abs(kv)); })) { c.hit++; c.val = v; }
-                } catch (e) { c.bad = true; }
-              });
+              // Count each test and each min / max only for the students whose amount actually goes through it: the walk
+              // takes the same branch of an if, and stops at the same and / or, as the calculation did. This only feeds
+              // the "same for everyone" question, so nothing here can change a grade.
+              const parts = ruleInfo[n].parts;
+              if (parts.length) try {
+                (function walk(x) {
+                  if (!x) return;
+                  const c = parts.find(k => k.node === x);
+                  if (c) {
+                    const v = GB.evalFormula(x, env2);
+                    if (c.cmp) { if (v === true || v === false) { c.seen++; if (v) c.yes++; else c.no++; } }
+                    else if (typeof v === 'number') {
+                      c.seen++;
+                      if (c.fixed.some(k => { const kv = GB.evalFormula(k, env2); return typeof kv === 'number' && Math.abs(kv - v) <= 1e-9 * Math.max(1, Math.abs(kv)); })) { c.hit++; c.val = v; }
+                    }
+                  }
+                  if (x.t === 'call' && x.fn === 'if' && x.args && x.args.length === 3) {
+                    walk(x.args[0]);
+                    const t = GB.evalFormula(x.args[0], env2);
+                    if (t === true || t === false) walk(t ? x.args[1] : x.args[2]);
+                  } else if (x.t === 'and' || x.t === 'or') {
+                    walk(x.a);
+                    const l = GB.evalFormula(x.a, env2);
+                    if ((l === true || l === false) && l !== (x.t === 'or')) walk(x.b);
+                  } else { walk(x.a); walk(x.b); (x.args || []).forEach(walk); }
+                })(ruleInfo[n].amount.ast);
+              } catch (e) { /* the amount itself was worked out; a part that cannot be counted is only not asked about */ }
             }
             if (a > BIG_AMOUNT + EPS && count) { ruleStats[n].big.push(s.i); ruleStats[n].most = Math.max(ruleStats[n].most, a); }
           });
@@ -1866,12 +1884,15 @@
             Object.assign({ sig: [what, GB.fmt(x.top, 6), x.paid] }, where));
         // A test inside the amount, or a min / max against a fixed number, that comes out the same for every student the
         // rule is used for: everyone gets the same branch. A typo in a tier looks exactly like this.
-        const same = q.then === 'points' && ruleInfo[n].ok && !ruleInfo[n].asked && !x.error && !tiny && x.paid > 1
-          ? ruleInfo[n].parts.filter(c => !c.bad && (c.cmp ? c.yes === x.paid || c.no === x.paid : c.seen === x.paid && c.hit === x.paid)) : [];
-        if (same.length) add('warn', 'bonus', 'crule-same:' + q.id, 'Part of what "' + label + '" adds is the same for every student',
-          same.map(c => '"' + c.text + '" ' + (c.cmp ? 'is ' + (c.yes === x.paid ? 'true' : 'false') : 'comes out as ' + GB.fmt(c.val, 4)) + ' for all ' + x.paid + ' students the rule is used for').join('; ') +
+        // A cap that all but a few reach is asked about too: min(HANDOUTS, 2) where HANDOUTS / 10 was meant gives nearly
+        // everyone the 2, and one student with a single handout must not hide that.
+        const stuck = c => c.seen > 1 && (c.cmp ? c.yes === c.seen || c.no === c.seen : c.hit === c.seen || (c.seen >= 10 && c.hit >= 0.9 * c.seen));
+        const same = q.then === 'points' && ruleInfo[n].ok && !ruleInfo[n].asked && !x.error && !tiny && x.paid > 1 ? ruleInfo[n].parts.filter(stuck) : [];
+        const said = c => (c.cmp || c.hit === c.seen ? 'all ' + c.seen : c.hit + ' of the ' + c.seen) + ' students ' + (c.seen === x.paid ? 'the rule is used for' : 'whose amount goes through it');
+        if (same.length) add('warn', 'bonus', 'crule-same:' + q.id, 'Part of what "' + label + '" adds is the same for ' + (same.some(c => c.cmp || c.hit === c.seen) ? 'every student' : 'nearly every student'),
+          same.map(c => '"' + c.text + '" ' + (c.cmp ? 'is ' + (c.yes === c.seen ? 'true' : 'false') : 'comes out as ' + GB.fmt(c.val, 4)) + ' for ' + said(c)).join('; ') +
           '. So that part of the amount ' + String(q.amount).trim() + ' makes no difference between them. That can be right in this class, and it is also what a wrong number looks like (200 where 20 was meant, HANDOUTS where HANDOUTS / 10 was meant). Confirm that the amount is written as you mean it.',
-          Object.assign({ sig: [what, x.paid, same.map(c => [c.text, c.cmp ? c.yes === x.paid : GB.fmt(c.val, 6)])] }, where));
+          Object.assign({ sig: [what, x.paid, same.map(c => [c.text, c.seen, c.cmp ? c.yes === c.seen : [c.hit, GB.fmt(c.val, 6)]])] }, where));
         if (!all) return;
         if (x.fits.length === judgeable) add('warn', 'bonus', 'crule-all:' + q.id, '"' + label + '" fits every student',
           'All ' + judgeable + ' students meet "' + String(q.when).trim() + '". Confirm only if the rule is meant for everyone.', Object.assign({ sig: [what, judgeable] }, where));

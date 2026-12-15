@@ -1428,7 +1428,7 @@
       const adds = (S.res.ruleAdds && S.res.ruleAdds[n]) || {};
       dialog('Who "' + (q.name || 'Rule ' + (n + 1)) + '" fits', '<p class="muted">' + esc(String(q.when).trim()) + '</p><ul>' + who.map(i => { const r = S.res.students[i], st = S.roster.students[i];
         return '<li>' + esc(st.name) + ' <span class="muted">' + esc(st.ids.sisLoginId) + (r && r.letter ? ' \u00b7 ' + esc(r.letter) + (r.finalLetter && r.finalLetter !== r.letter ? ' \u2192 ' + esc(r.finalLetter) : '') : '') +
-          (q.then === 'points' && typeof adds[i] === 'number' ? ' \u00b7 ' + (adds[i] >= 0 ? '+' : '') + esc(GB.fmt(adds[i], 2)) + (Math.abs(adds[i]) === 1 ? ' point' : ' points') : '') + '</span></li>'; }).join('') + '</ul>');
+          (q.then === 'points' && typeof adds[i] === 'number' ? ' \u00b7 ' + (adds[i] >= 0 ? '+' : '') + esc(GB.fmt(adds[i], 4)) + (Math.abs(adds[i]) === 1 ? ' point' : ' points') : '') + '</span></li>'; }).join('') + '</ul>');
     },
     showStudents: d => {
       const is = S.res.issues.find(x => x.key === d.key);

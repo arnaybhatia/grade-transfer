@@ -2508,4 +2508,44 @@ test('custom rules: a confirmed amount question comes back when the bonus source
   });
 });
 
+/* ---------- v1.7.7: the smaller findings of the seventh independent review (which had no must-fix) ---------- */
+function classN(n, handouts, rules, hw) {
+  const ids = Array.from({ length: n }, (_, i) => i + 1);
+  const st = tiny([part('HW', 'hw', 50, 100), part('FINAL', 'final', 50, 100)], [['ID', 'hw', 'final']].concat(ids.map(i => [String(i), String(hw ? hw(i) : 50 + (i * 7) % 45), String(50 + (i * 7) % 45)])),
+    [['Student', 'ID'], ['    Points Possible', '']].concat(ids.map(i => ['S' + i + ', X', String(i)])));
+  st.scheme.slots.push({ id: 's2', label: 'Handouts', keyHeaders: null, keyField: null, headerRow: null, dupPolicy: null, missingPolicy: null, absentPolicy: null });
+  load(st, 's2', [['ID', 'pts']].concat(ids.map(i => [String(i), String(handouts(i))])));
+  st.scheme.bonus.items = [{ id: 'b1', key: 'HANDOUTS', name: 'Handouts', type: 'lookup', slot: 's2', cols: [], valueHeader: 'pts', distinctHeader: null, scale: 1 }];
+  st.scheme.bonus.rule = Object.assign(GB.blankScheme().bonus.rule, { mode: 'custom', combine: 'all', rules: rules.map((q, k) => Object.assign({ id: 'r' + (k + 1), name: '', when: '', then: 'up', steps: 1, amount: '', letter: '', lowest: true }, q)) });
+  st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }]; st.scheme.acks['eletter:final'] = true;
+  return st;
+}
+test('custom rules: a part of an amount is judged over the students whose amount goes through it', () => {
+  // handouts 0..30 over 80 students; four of them have exactly 1
+  const h80 = i => (i <= 1 ? 0 : i <= 5 ? 1 : 2 + (i * 11) % 29);
+  let r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'min(HANDOUTS, 2)' }]));
+  assert.deepStrictEqual(blocksOf(r), []); assert.deepStrictEqual(warnsOf(r), ['crule-same:r1'], 'a cap that all but four reach is asked about');
+  let is = r.issues.find(i => i.key === 'crule-same:r1');
+  assert.ok(/nearly every student/.test(is.title), is.title); assert.ok(/"min\(HANDOUTS, 2\)" comes out as 2 for 75 of the 79 students the rule is used for/.test(is.detail), is.detail);
+  r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'min(HANDOUTS / 10, 2)' }]));
+  assert.deepStrictEqual(warnsOf(r), [], 'the cap as it was meant: most students are below it'); assert.strictEqual(r.ready, true);
+  // a cap inside a branch: only the students who take that branch count
+  r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'if(HANDOUTS >= 20, min(HANDOUTS, 3), 1)' }]));
+  assert.deepStrictEqual(warnsOf(r), ['crule-same:r1']);
+  is = r.issues.find(i => i.key === 'crule-same:r1');
+  assert.ok(/comes out as 3 for all \d+ students whose amount goes through it/.test(is.detail), is.detail);
+  r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'if(HANDOUTS >= 20, min(HANDOUTS / 10, 3), 1)' }]));
+  assert.deepStrictEqual(warnsOf(r), []);
+  // tiers in the wrong order: the inner test is only reached by students below 20, and is false for all of them
+  r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'if(HANDOUTS >= 20, 2, if(HANDOUTS >= 25, 3, 1))' }]));
+  assert.deepStrictEqual(warnsOf(r), ['crule-same:r1']); assert.ok(/"HANDOUTS >= 25" is false for all \d+ students whose amount goes through it/.test(r.issues.find(i => i.key === 'crule-same:r1').detail));
+  // a division by zero in a branch one student does not take no longer switches the question off
+  const st = classN(30, i => 10, [{ when: 'FINAL > 52%', then: 'points', amount: 'if(HW > 0, min(FINAL / HW * 2, 2), 0)' }], i => (i === 3 ? 0 : 50 + (i * 7) % 45));
+  r = GB.compute(st);
+  assert.deepStrictEqual(blocksOf(r), []); assert.deepStrictEqual(warnsOf(r), ['crule-same:r1']);
+  assert.ok(/comes out as 2 for all \d+ students whose amount goes through it/.test(r.issues.find(i => i.key === 'crule-same:r1').detail));
+  // and the grades are what they were: the count never touches the amounts
+  assert.strictEqual(r.students[2].bonusPct, 0); assert.strictEqual(r.students[0].bonusPct, 2);
+});
+
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');
