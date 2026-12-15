@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.4';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.5';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -954,6 +954,7 @@
   };
   const RULE_THEN = ['up', 'points', 'atleast', 'atmost'];
   const BIG_AMOUNT = 10;        // a rule that adds more percentage points than this to one student is asked about
+  const TINY_AMOUNT = 0.5;      // a rule that adds less than this to every student it is used for is asked about
   /** Does the bonus rule add to the course percentage? Does it change letters? */
   GB.bonusAddsPercent = rule => rule.mode === 'points' || (rule.mode === 'custom' && (rule.rules || []).some(q => q.then === 'points'));
   /** The bonus rule in words, one line per rule, for the summary sheet and the page. */
@@ -1458,18 +1459,30 @@
             const sc0 = got.scale, typed = String(q.amount).trim();
             // every number written with % that is part of the amount itself (not of a test inside an if)
             const pctLits = [];
-            (function walk(x) { if (!x || x.t === 'cmp') return; if (x.t === 'num' && x.pct) pctLits.push(typeof x.src === 'string' ? x.src : GB.fmt(x.v * 100, 6) + '%'); walk(x.a); walk(x.b); (x.args || []).forEach(walk); })(got.ast);
+            const kOf = dict(); names.forEach(x => { kOf[x.name] = x.kind; });
+            (function walk(x) {
+              if (!x || x.t === 'cmp') return;
+              if (x.t === 'num') { if (x.pct) pctLits.push(typeof x.src === 'string' ? x.src : GB.fmt(x.v * 100, 6) + '%'); return; }
+              if (x.t !== 'var' && unitInfo(x, v => kOf[v]).info.kind === 'share') return;      // share arithmetic such as 100% - GRADE
+              walk(x.a); walk(x.b); (x.args || []).forEach(walk);
+            })(got.ast);
             // A share on its own (FINAL, 90% - GRADE) is at most about one percentage point: the * 100 is missing.
             if (sc0.kind === 'share' && !sc0.scaled) fail('crule-amount', 'What "' + label + '" adds is a share, not a number of percentage points',
               'The amount is in percentage points of the course grade. ' + typed + ' is a share (100% is 1), so it would add about one point at most. Multiply it by 100: (' + typed + ') * 100');
             // A share times a small number (GRADE * 5%, FINAL * 2): possible, and also what a forgotten * 100 looks like.
-            else if (sc0.kind === 'share' && isFinite(sc0.hi) && sc0.hi <= 2 + 1e-9) add('warn', 'bonus', 'crule-small:' + q.id,
+            else if (sc0.kind === 'share' && isFinite(sc0.hi) && sc0.hi <= 2 + 1e-9 && (info.asked = true)) add('warn', 'bonus', 'crule-small:' + q.id,
               '"' + label + '" can add at most about ' + GB.fmt(sc0.hi, 4) + (sc0.hi < 1 - 1e-9 ? ' of a percentage point' : sc0.hi <= 1 + 1e-9 ? ' percentage point' : ' percentage points'),
               'The amount ' + typed + ' is built from a share (100% is 1), so it stays about that small for every student. If you meant percent of the grade, multiply by 100. Confirm if this small amount is what you mean.', Object.assign({ sig: [typed] }, where));
             // "2%" is 0.02 of a percentage point: almost certainly meant as 2. The same goes for min(HANDOUTS / 10, 2%),
             // HANDOUTS * 0.1% and HANDOUTS / 10 + 1%. Only share arithmetic that is then multiplied up, such as
             // (90% - GRADE) * 100, uses a % number as it should.
-            else if (pctLits.length && sc0.kind !== 'share') add('warn', 'bonus', 'crule-pct:' + q.id,
+            // BONUS / 100, HANDOUTS * 0.01, min(HANDOUTS / 10, 2) / 100: a bonus point worth a hundredth of a percentage point
+            // or less. That is how "1% per bonus point" comes out when it is written as a share.
+            else if (!pctLits.length && sc0.kind === 'points' && sc0.g <= 0.01 + 1e-12 && (info.asked = true)) add('warn', 'bonus', 'crule-tiny:' + q.id,
+              '"' + label + '" adds ' + GB.fmt(sc0.g, 6) + ' of a percentage point for each point',
+              'The amount ' + typed + ' is in percentage points of the course grade: BONUS / 10 adds one point of grade for ten bonus points. Here a hundred points or more are needed for one point of grade. If you meant percent, the amount is about 100 times too small. Confirm if this is what you mean.',
+              Object.assign({ sig: [typed] }, where));
+            else if (pctLits.length && sc0.kind !== 'share' && (info.asked = true)) add('warn', 'bonus', 'crule-pct:' + q.id,
               sc0.kind === 'const' && sc0.val != null && got.ast.t !== 'call' ? '"' + label + '" adds ' + typed + ', which is ' + GB.fmt(sc0.val, 6) + ' of a percentage point'
                 : '"' + label + '" has ' + pctLits.slice(0, 3).join(', ') + ' in its amount, and a number written with % is a fraction of a percentage point',
               'The amount is already in percentage points: write 2 to add two points to the course grade, not 2%. Here ' + pctLits[0] + ' counts as ' + GB.fmt(Number(pctLits[0].replace('%', '')) / 100, 6) + '. Confirm only if a fraction of a point is what you mean.', Object.assign({ sig: [String(q.amount)] }, where));
@@ -1488,7 +1501,8 @@
     const lowest = scale.length - 1;
     let bumpLowestAffected = 0;
     // per custom rule: who it fits, who it is used for, who could not be decided, and what needs asking
-    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], big: [], most: 0, error: '' }));
+    const ruleStats = cRules.map(() => ({ fits: [], used: [], unknown: 0, atLowest: [], negative: [], big: [], most: 0, error: '', paid: 0, top: 0 }));
+    const sumBig = []; let sumMost = 0;          // students whose rules add more than BIG_AMOUNT together, though no rule does alone
     const ruleClash = [];
     let ruleJudged = 0;             // students every rule could be decided for
     const filled = dict();          // part|column -> how many students have a row, and how many of them a score
@@ -1647,15 +1661,18 @@
             if (rule.combine === 'first' && used.length) return;
             used.push(n);
           });
-          let extra = 0;
+          let extra = 0, oneBig = false;
           if (!unknown) used.forEach(n => {
             if (cRules[n].then !== 'points') return;
             const a = ruleInfo[n].amount.vars.some(v => env2[v] == null) ? null : run(n, ruleInfo[n].amount.ast);
             if (a == null) { unknown = true; ruleStats[n].unknown++; return; }
             extra += a;
             if (a < -EPS && count) ruleStats[n].negative.push(s.i);
+            if (a > BIG_AMOUNT + EPS) oneBig = true;
+            if (count) { ruleStats[n].paid++; ruleStats[n].top = Math.max(ruleStats[n].top, a); }
             if (a > BIG_AMOUNT + EPS && count) { ruleStats[n].big.push(s.i); ruleStats[n].most = Math.max(ruleStats[n].most, a); }
           });
+          if (!unknown && count && !oneBig && extra > BIG_AMOUNT + EPS) { sumBig.push(s.i); sumMost = Math.max(sumMost, extra); }
           if (unknown) { res.finalLetterIdx = null; res.finalPercent = null; }
           else {
             if (count) ruleJudged++;
@@ -1815,6 +1832,13 @@
         if (x.big.length) add('warn', 'bonus', 'crule-big:' + q.id, '"' + label + '" adds more than ' + BIG_AMOUNT + ' percentage points for ' + x.big.length + ' student(s)',
           'The most it adds is ' + GB.fmt(x.most, 2) + ' percentage points of the course grade. The amount is in percentage points, not bonus points, so an amount such as BONUS adds one whole point of grade per bonus point. Confirm that this is intended.',
           Object.assign({ students: x.big, sig: [what, x.big, GB.fmt(x.most, 6)] }, where));
+        // An amount that is a fraction of a point for everyone it is used for: 0.02, BONUS / 100, HANDOUTS / 1000. The amount
+        // is in percentage points, so this is what "2%" or "1% per bonus point" looks like when written as a share.
+        if (q.then === 'points' && ruleInfo[n].ok && !ruleInfo[n].asked && !x.error && x.paid && !x.negative.length && x.top < TINY_AMOUNT - EPS)
+          add('warn', 'bonus', 'crule-tiny:' + q.id, x.top <= EPS ? '"' + label + '" adds nothing to any student' : '"' + label + '" adds at most ' + GB.fmt(x.top, 4) + ' of a percentage point to any student',
+            'The amount ' + String(q.amount).trim() + ' is in percentage points of the course grade: 2 adds two points, and 0.02 or BONUS / 100 adds a small fraction of one point. ' +
+            (x.top <= EPS ? 'For the ' + x.paid + ' student(s) this rule is used for it comes out as 0. ' : 'If you meant percent, the amount is about 100 times too small. ') + 'Confirm if this is what you mean.',
+            Object.assign({ sig: [what, GB.fmt(x.top, 6), x.paid] }, where));
         if (!all) return;
         if (x.fits.length === judgeable) add('warn', 'bonus', 'crule-all:' + q.id, '"' + label + '" fits every student',
           'All ' + judgeable + ' students meet "' + String(q.when).trim() + '". Confirm only if the rule is meant for everyone.', Object.assign({ sig: [what, judgeable] }, where));
@@ -1829,6 +1853,9 @@
           '. A part that is the same for everyone changes nothing in this class. That is normal for a safety check such as FINAL > 0, and it is also what a wrong number looks like (65 where 65% was meant). Confirm that the rule is written as you mean it.',
           Object.assign({ sig: [what, judgeable, fixed.map(c => [c.text, c.yes === judgeable])] }, where));
       });
+      if (sumBig.length) add('warn', 'bonus', 'crule-sum', 'Together the rules add more than ' + BIG_AMOUNT + ' percentage points for ' + sumBig.length + ' student(s)',
+        'No rule adds that much on its own, but every rule that fits a student counts, and the most one student gets is ' + GB.fmt(sumMost, 2) + ' percentage points. If the rules are tiers and only one should count, choose "only the first one counts" above the rules. Confirm if adding them up is intended.',
+        { students: sumBig, sig: [cRules.map(q => [q.when, q.then, q.amount]), rule.combine, sumBig, GB.fmt(sumMost, 6)] });
       if (ruleClash.length) add('warn', 'bonus', 'crule-clash', ruleClash.length + ' student(s) fit an "at least" rule and an "at most" rule that disagree',
         'The "at most" rule wins, so their letter is capped. Confirm that this is what you want.', { students: ruleClash, sig: [ruleClash, cRules.map(q => [q.when, q.then, q.letter])] });
     }

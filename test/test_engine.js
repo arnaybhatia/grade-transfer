@@ -2419,4 +2419,41 @@ test('custom export: a formula already in percent cannot also be shown "times 10
   assert.deepStrictEqual(errs([c('GRADE * 100'), c('GRADE', 'percent'), c('FINAL - HW', 'percent'), c('(HW + FINAL) / 2', 'percent'), c('FINAL * 5', 'percent')]), []);
 });
 
+/* ---------- v1.7.5: what the fifth independent review found ---------- */
+test('custom rules: an amount that is a fraction of a point for everyone is asked about, however it is written', () => {
+  const amt = (amount, when) => GB.compute(ruleState([{ when: when || 'HANDOUTS >= 20', then: 'points', amount }]));
+  ['BONUS / 100', 'BONUS * 0.01', 'min(HANDOUTS / 10, 2) / 100', 'HANDOUTS / 1000', '0.02', 'if(FINAL >= 90%, 0.02, 0)', 'HANDOUTS * FINAL / 1000', '0.4', '0', 'HANDOUTS * 0'].forEach(a => {
+    const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), ['crule-tiny:r1'], a); assert.strictEqual(r.ready, false, a);
+  });
+  assert.ok(/adds at most 0\.02 of a percentage point to any student/.test(amt('0.02').issues.find(i => i.key === 'crule-tiny:r1').title));
+  assert.ok(/adds nothing to any student/.test(amt('0').issues.find(i => i.key === 'crule-tiny:r1').title));
+  // a bonus point worth a hundredth of a grade point or less is asked about even when the class has enough points to pass half a point
+  const rich = amount => { const st = ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount }]); st.scheme.bonus.items[0].scale = 4; return GB.compute(st); };
+  ['BONUS / 100', 'HANDOUTS * 0.01', 'min(HANDOUTS, 80) / 100'].forEach(a => { const r = rich(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), ['crule-tiny:r1'], a); });
+  assert.ok(/adds 0\.01 of a percentage point for each point/.test(rich('BONUS / 100').issues.find(i => i.key === 'crule-tiny:r1').title));
+  assert.deepStrictEqual(warnsOf(rich('BONUS / 50')), [], 'two hundredths a point is a choice, not a slip');
+  // half a point and more is an ordinary amount
+  ['0.5', '1', 'HANDOUTS / 20', 'HANDOUTS * 0.05', 'min(HANDOUTS / 10, 2)', 'if(FINAL >= 90%, 1, 0.5)'].forEach(a => { const r = amt(a); assert.deepStrictEqual(blocksOf(r), [], a); assert.deepStrictEqual(warnsOf(r), [], a); });
+  // one question per amount: the % question and the share question are not doubled by this one
+  assert.deepStrictEqual(warnsOf(amt('2%')), ['crule-pct:r1']); assert.deepStrictEqual(warnsOf(amt('GRADE * 5%')), ['crule-small:r1']);
+  // confirmed for this amount and these students; a different amount is asked about again
+  const st = ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount: '0.25' }]);
+  yesAll(st); assert.strictEqual(GB.compute(st).ready, true);
+  st.scheme.bonus.rule.rules[0].amount = '0.2';
+  assert.deepStrictEqual(warnsOf(GB.compute(st)), ['crule-tiny:r1']);
+  // a % inside share arithmetic is written as it should be, whatever multiplies it
+  ['HANDOUTS / 30 * (100% - GRADE) * 100', 'HANDOUTS / 25 * max(0, 90% - GRADE) * 100'].forEach(a => assert.ok(warnsOf(amt(a)).indexOf('crule-pct:r1') < 0, a));
+  assert.deepStrictEqual(warnsOf(amt('HANDOUTS / 10 * 1%')), ['crule-pct:r1']);
+});
+
+test('custom rules: rules that together add more than ten points are asked about', () => {
+  const two = (a1, a2, combine) => GB.compute(ruleState([{ when: 'HANDOUTS >= 20', then: 'points', amount: a1 }, { when: 'HANDOUTS >= 10', then: 'points', amount: a2 }], combine));
+  let r = two('8', '8');
+  assert.deepStrictEqual(blocksOf(r), []); assert.deepStrictEqual(warnsOf(r), ['crule-sum']);
+  assert.ok(/most one student gets is 16 percentage points/.test(r.issues.find(i => i.key === 'crule-sum').detail));
+  assert.ok(warnsOf(two('8', '8', 'first')).indexOf('crule-sum') < 0, 'tiers where only the first counts add 8');
+  assert.deepStrictEqual(warnsOf(two('5', '5')), [], 'ten together is not more than ten');
+  assert.ok(warnsOf(two('12', '1')).indexOf('crule-sum') < 0, 'a rule that is large on its own has its own question');
+});
+
 console.log(process.exitCode ? 'SOME TESTS FAILED' : 'all ' + passed + ' tests passed');
