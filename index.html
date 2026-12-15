@@ -361,7 +361,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.7';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.8';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -2249,7 +2249,7 @@ ul.plain { margin: 4px 0 0; padding-left: 18px; } ul.plain li { margin-bottom: 3
         const said = c => (c.cmp || c.hit === c.seen ? 'all ' + c.seen : c.hit + ' of the ' + c.seen) + ' students ' + (c.seen === x.paid ? 'the rule is used for' : 'whose amount goes through it');
         if (same.length) add('warn', 'bonus', 'crule-same:' + q.id, 'Part of what "' + label + '" adds is the same for ' + (same.some(c => c.cmp || c.hit === c.seen) ? 'every student' : 'nearly every student'),
           same.map(c => '"' + c.text + '" ' + (c.cmp ? 'is ' + (c.yes === c.seen ? 'true' : 'false') : 'comes out as ' + GB.fmt(c.val, 4)) + ' for ' + said(c)).join('; ') +
-          '. So that part of the amount ' + String(q.amount).trim() + ' makes no difference between them. That can be right in this class, and it is also what a wrong number looks like (200 where 20 was meant, HANDOUTS where HANDOUTS / 10 was meant). Confirm that the amount is written as you mean it.',
+          '. So that part of the amount ' + String(q.amount).trim() + ' makes ' + (same.every(c => c.cmp || c.hit === c.seen) ? 'no' : 'little or no') + ' difference between them. That can be right in this class, and it is also what a wrong number looks like (200 where 20 was meant, HANDOUTS where HANDOUTS / 10 was meant). Confirm that the amount is written as you mean it.',
           Object.assign({ sig: [what, x.paid, same.map(c => [c.text, c.seen, c.cmp ? c.yes === c.seen : [c.hit, GB.fmt(c.val, 6)]])] }, where));
         if (!all) return;
         if (x.fits.length === judgeable) add('warn', 'bonus', 'crule-all:' + q.id, '"' + label + '" fits every student',

@@ -2526,7 +2526,7 @@ test('custom rules: a part of an amount is judged over the students whose amount
   let r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'min(HANDOUTS, 2)' }]));
   assert.deepStrictEqual(blocksOf(r), []); assert.deepStrictEqual(warnsOf(r), ['crule-same:r1'], 'a cap that all but four reach is asked about');
   let is = r.issues.find(i => i.key === 'crule-same:r1');
-  assert.ok(/nearly every student/.test(is.title), is.title); assert.ok(/"min\(HANDOUTS, 2\)" comes out as 2 for 75 of the 79 students the rule is used for/.test(is.detail), is.detail);
+  assert.ok(/nearly every student/.test(is.title), is.title); assert.ok(/makes little or no difference between them/.test(is.detail), is.detail); assert.ok(/"min\(HANDOUTS, 2\)" comes out as 2 for 75 of the 79 students the rule is used for/.test(is.detail), is.detail);
   r = GB.compute(classN(80, h80, [{ when: 'HANDOUTS > 0', then: 'points', amount: 'min(HANDOUTS / 10, 2)' }]));
   assert.deepStrictEqual(warnsOf(r), [], 'the cap as it was meant: most students are below it'); assert.strictEqual(r.ready, true);
   // a cap inside a branch: only the students who take that branch count
