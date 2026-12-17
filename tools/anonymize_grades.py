@@ -33,7 +33,7 @@ IDENTITY_HEADERS = {
 }
 # One of these words anywhere in a column name is enough.
 IDENTITY_WORDS = {"email", "e-mail", "perm", "perm#", "sid", "netid", "uid", "userid", "username", "user", "login",
-                  "name", "firstname", "lastname", "surname", "github", "discord", "phone", "middle", "initial", "initials"}
+                  "name", "firstname", "lastname", "surname", "github", "discord", "phone", "middle", "initial", "initials", "mi"}
 KEEP_ROWS = ("points possible", "manual posting")
 
 NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
@@ -131,18 +131,20 @@ def row_1_problem(header, body):
     """Why row 1 may be a student instead of the column names, or None. Row 1 is copied, so a doubt stops the run."""
     filled = [h.strip() for h in header if h.strip()]
     for h in filled:
-        if "@" in h or NUMBER.match(h) or TIME.match(h):
-            return "row 1 holds an email address, a number or a time, so it looks like a student."
+        if "@" in h or NUMBER.match(h) or TIME.match(h) or re.match(r"^[A-Za-z]{0,3}\d{5,}$", h):
+            return "row 1 holds an email address, a number, an ID or a time, so it looks like a student."
     for col, h in enumerate(header):
-        if h.strip() and any(r[col].strip().lower() == h.strip().lower() for r in body):
+        # a "Present" column may hold the word present; that says nothing about anyone
+        if h.strip() and h.strip().lower() not in ("present", "absent", "late", "excused") and any(r[col].strip().lower() == h.strip().lower() for r in body):
             return "a cell of row 1 appears again further down in the same column, so it looks like a student."
     # The whole cell has to be a known column name. A word in it is not enough: "Sid Lee" is a person.
     known = []
     for col, h in enumerate(header):
-        if h.strip().lower() not in IDENTITY_HEADERS:
+        title = re.sub(r"\s*\(.*\)$", "", h.strip().lower()).rstrip(" #:")  # "Student Name (Last, First)", "Student #"
+        if title not in IDENTITY_HEADERS:
             continue
         cells = [r[col] for r in body if r[col].strip()]
-        if h.strip().lower() == "sid" and 2 * sum(any(ch.isdigit() for ch in c) for c in cells) <= len(cells):
+        if title == "sid" and 2 * sum(any(ch.isdigit() for ch in c) for c in cells) <= len(cells):
             continue  # Sid is a first name too; a column of student IDs has digits in it
         known.append(h)
     if not known:

@@ -87,6 +87,7 @@ class Compare(unittest.TestCase):
         code, out = self.run_tool("A One,s1,92.99,A-,,final\n", "s1,A,93.00\n", only)
         self.assertEqual(code, 0, out)
         self.assertIn("CHECK THE LETTER of 1 student(s)", out)
+        self.assertIn("CHECK THE LETTER", self.run_tool("A One,s1,59.495,F,,final\n", "s1,D-,59.50\n", only)[1])
         self.assertIn("Letters were NOT compared", out)
         self.assertNotIn("Everything agrees", out)
         code, out = self.run_tool(ONE + TWO, "s1,A-,91.505\n" + T2, only)

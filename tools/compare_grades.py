@@ -166,7 +166,7 @@ def main():
                            + (", no number in either to compare" if x is None and y is None else ""))
             elif abs(x - y * scale) > a.tolerance + 1e-9:
                 why.append(f"percent {x:g} here, {y * scale:g} in your sheet (off by {x - y * scale:+.4g})")
-            elif tl is None and math.floor(x + 1e-9) != math.floor(y * scale + 1e-9):
+            elif tl is None and math.floor(2 * x + 1e-9) != math.floor(2 * y * scale + 1e-9):
                 near.append(f"{k} ({x:g} and {y * scale:g})")  # 92.99 and 93 are within the tolerance but can be two different letters
         if why:
             diffs.append((k, why))
@@ -187,7 +187,7 @@ def main():
     if len(diffs) > 200:
         print(f"  ... and {len(diffs) - 200} more")
     if near:
-        print(f"CHECK THE LETTER of {len(near)} student(s): the percentages are close enough, but on two sides of a whole number: {', '.join(near[:20])}{' ...' if len(near) > 20 else ''}")
+        print(f"CHECK THE LETTER of {len(near)} student(s): the percentages are close enough, but on two sides of a whole or half number, where a cutoff may be: {', '.join(near[:20])}{' ...' if len(near) > 20 else ''}")
     same = not diffs and not only_mine and not only_theirs
     if not same:
         print("The two files do not fully agree. Look at each line above before uploading.")

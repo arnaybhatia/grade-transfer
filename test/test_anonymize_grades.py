@@ -63,7 +63,7 @@ class Anonymize(unittest.TestCase):
         for text in ("Blake Birch,7\nCasey Cedar,8\n",
                      "Sid Lee,sidlee7,Session 1\nAvery Alder,aalder,Session 1\n",  # a word of it is a column name
                      "Sid,Lee\nAvery,Alder\nBlake,Birch\n", "sid,Lee,Mon\nAvery,Alder,Tue\n",
-                     "Name,Birch,Session 1\nAvery,Alder,Session 1\n", "SID,7\n1234,8\n", "username@example.edu,7\nb@example.edu,8\n"):
+                     "Name,Birch,Session 1\nAvery,Alder,Session 1\n", "SID,7\n1234,8\n", "Login,Graded,A7534500\nCasey,Graded,5430370\n", "Login,Birch,A7534500\nCasey,Cedar,5430370\n", "username@example.edu,7\nb@example.edu,8\n"):
             code, out, rows = self.run_tool(text)
             self.assertEqual(code, 1, out)
             self.assertIsNone(rows)
@@ -71,6 +71,14 @@ class Anonymize(unittest.TestCase):
 
     def test_initials(self):
         self.gone("SID,MI,Letters\n1,Q,Z\n2,A,B\n", "Q", "A", "Z", "B")
+
+        rows = self.gone("SID,MI\n1,A\n2,B\n")
+        self.assertFalse({"A", "B"} & {r[1] for r in rows[1:]})
+
+    def test_proper_headers_are_accepted(self):
+        self.gone("Student,Present\nBlake Birch,present\nCasey Cedar,absent\n", "Blake Birch", "Casey Cedar")
+        self.gone('"Student Name (Last, First)",HW\n"Birch, Blake",3\n"Cedar, Casey",4\n', "Birch, Blake", "Cedar, Casey")
+        self.gone("Student #,HW\n1234567,3\n7654321,4\n", "1234567", "7654321")
 
     def test_windows_encoding(self):
         code, out, rows = self.run_tool("Name,HW\nRen\u00e9e O,3\nCasey C,4\n", "cp1252")
