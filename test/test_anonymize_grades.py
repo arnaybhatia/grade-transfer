@@ -60,11 +60,17 @@ class Anonymize(unittest.TestCase):
         self.assertEqual(len(rows), 4)
 
     def test_nothing_is_written_without_a_header_row(self):
-        for text in ("Blake Birch,7\nCasey Cedar,8\n", "username@example.edu,7\nb@example.edu,8\n"):
+        for text in ("Blake Birch,7\nCasey Cedar,8\n",
+                     "Sid Lee,sidlee7,Session 1\nAvery Alder,aalder,Session 1\n",  # a word of it is a column name
+                     "Sid,Lee\nAvery,Alder\nBlake,Birch\n", "sid,Lee,Mon\nAvery,Alder,Tue\n",
+                     "Name,Birch,Session 1\nAvery,Alder,Session 1\n", "SID,7\n1234,8\n", "username@example.edu,7\nb@example.edu,8\n"):
             code, out, rows = self.run_tool(text)
             self.assertEqual(code, 1, out)
             self.assertIsNone(rows)
             self.assertIn("Nothing was written", out)
+
+    def test_initials(self):
+        self.gone("SID,MI,Letters\n1,Q,Z\n2,A,B\n", "Q", "A", "Z", "B")
 
     def test_windows_encoding(self):
         code, out, rows = self.run_tool("Name,HW\nRen\u00e9e O,3\nCasey C,4\n", "cp1252")

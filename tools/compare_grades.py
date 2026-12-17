@@ -49,12 +49,15 @@ def read(path, header_row):
     return head, [r for r in rows[header_row:] if any(c.strip() for c in r)]
 
 
-def column(head, name, path):
+def column(head, name, path, last=False):
     if name is None:
         return None
     low = [h.lower() for h in head]
     if name.strip().lower() not in low:
         sys.exit(f"{path}: no column called \"{name}\". Columns are: {', '.join(h for h in head if h)}")
+    if last:
+        # in the results file a part of the grade may have the same title; the page writes the parts first
+        return len(low) - 1 - low[::-1].index(name.strip().lower())
     if low.count(name.strip().lower()) > 1:
         sys.exit(f"{path}: more than one column is called \"{name}\". Rename one, so it is clear which is compared.")
     return low.index(name.strip().lower())
@@ -88,9 +91,9 @@ def main():
     mh, mrows = read(a.mine, 1)
     th, trows = read(a.theirs, a.their_header_row)
     mi, ti = column(mh, a.mine_id, a.mine), column(th, a.their_id, a.theirs)
-    ml = column(mh, a.mine_letter, a.mine) if a.their_letter else None
+    ml = column(mh, a.mine_letter, a.mine, True) if a.their_letter else None
     tl = column(th, a.their_letter, a.theirs)
-    mp = column(mh, a.mine_percent, a.mine) if a.their_percent else None
+    mp = column(mh, a.mine_percent, a.mine, True) if a.their_percent else None
     tp = column(th, a.their_percent, a.theirs)
     status = [h.lower() for h in mh].index("status") if "status" in [h.lower() for h in mh] else None
     left_out = [h.lower() for h in mh].index("left out") if "left out" in [h.lower() for h in mh] else None
@@ -148,7 +151,7 @@ def main():
     only_mine = sorted(set(mine) - set(theirs))
     only_theirs = sorted(set(theirs) - set(mine))
     both = sorted(set(mine) & set(theirs))
-    diffs = []
+    diffs, near = [], []
     for k in both:
         m, t = mine[k], theirs[k]
         why = []
@@ -163,9 +166,8 @@ def main():
                            + (", no number in either to compare" if x is None and y is None else ""))
             elif abs(x - y * scale) > a.tolerance + 1e-9:
                 why.append(f"percent {x:g} here, {y * scale:g} in your sheet (off by {x - y * scale:+.4g})")
-            elif tl is None and math.floor(2 * x + 1e-9) != math.floor(2 * y * scale + 1e-9):
-                # 92.99 and 93 are within the tolerance but can be two different letters
-                why.append(f"percent {x:g} here, {y * scale:g} in your sheet: close, but on two sides of a possible cutoff")
+            elif tl is None and math.floor(x + 1e-9) != math.floor(y * scale + 1e-9):
+                near.append(f"{k} ({x:g} and {y * scale:g})")  # 92.99 and 93 are within the tolerance but can be two different letters
         if why:
             diffs.append((k, why))
 
@@ -184,6 +186,8 @@ def main():
         print(f"  {k}: " + "; ".join(why))
     if len(diffs) > 200:
         print(f"  ... and {len(diffs) - 200} more")
+    if near:
+        print(f"CHECK THE LETTER of {len(near)} student(s): the percentages are close enough, but on two sides of a whole number: {', '.join(near[:20])}{' ...' if len(near) > 20 else ''}")
     same = not diffs and not only_mine and not only_theirs
     if not same:
         print("The two files do not fully agree. Look at each line above before uploading.")

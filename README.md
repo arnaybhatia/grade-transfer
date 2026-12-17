@@ -227,7 +227,7 @@ If you already work the grades out another way, compare every student before you
 python tools/compare_grades.py grade_results_2026-12-10.csv my_sheet.csv --their-id NetID --their-letter "Final Grade" --their-percent "Total %"
 ```
 
-It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It says "Everything agrees" only when every student was really compared: a results file that is marked `NOT FINAL` or has no Status column, an ID that appears twice, a student without an ID, or a grade that is missing or unreadable in both files fails the check (exit code 1). With `--their-percent` alone it says that letters were not compared, and it lists pairs such as 92.99 and 93 that are close but could be two different letters. Percentages are compared with the grade before bonus; if your sheet holds the grade with bonus points, add `--mine-percent "Course grade with bonus (%)"`. It reads the two files and prints; nothing is written or sent.
+It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It says "Everything agrees" only when every student was really compared: a results file that is marked `NOT FINAL` or has no Status column, an ID that appears twice, a student without an ID, or a grade that is missing or unreadable in both files fails the check (exit code 1). With `--their-percent` alone it says that letters were not compared, and it lists the students to check by hand because their two percentages, such as 92.99 and 93, are close but could be two different letters. Percentages are compared with the grade before bonus; if your sheet holds the grade with bonus points, add `--mine-percent "Course grade with bonus (%)"`. It reads the two files and prints; nothing is written or sent.
 
 ## Excel and CSV copies of the results
 
@@ -258,7 +258,7 @@ An export is never written with holes it cannot explain: if a column has no titl
 python tools/anonymize_grades.py "path/to/export.csv"
 ```
 
-It replaces names, IDs, emails and sections, randomizes scores, and shuffles the rows. The only text it copies from a student row is a short list of known labels (Graded, Missing, letter grades and the like); any other text becomes `TEXT`. Submission times are real but shuffled between rows. Row 1 must hold the column names: if no name, ID or email column is recognised there, nothing is written. Look the output over before sharing it.
+It replaces names, IDs, emails and sections, randomizes scores, and shuffles the rows. The only text it copies from a student row is a short list of known labels (Graded, Missing, letter grades and the like); any other text becomes `TEXT`. Submission times are real but shuffled between rows. Row 1 is copied, so it must hold the column names: if it looks like a student, or no name, ID or email column is recognised there, nothing is written. Look the output over before sharing it.
 
 ## Development
 

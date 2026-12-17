@@ -85,12 +85,15 @@ class Compare(unittest.TestCase):
     def test_percentages_only(self):
         only = ["--their-percent", "Pct"]
         code, out = self.run_tool("A One,s1,92.99,A-,,final\n", "s1,A,93.00\n", only)
-        self.assertEqual(code, 1, out)
-        self.assertIn("two sides of a possible cutoff", out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("CHECK THE LETTER of 1 student(s)", out)
+        self.assertIn("Letters were NOT compared", out)
+        self.assertNotIn("Everything agrees", out)
         code, out = self.run_tool(ONE + TWO, "s1,A-,91.505\n" + T2, only)
         self.assertEqual(code, 0, out)
         self.assertIn("Letters were NOT compared", out)
         self.assertNotIn("Everything agrees", out)
+        self.assertNotIn("CHECK THE LETTER", out)
         # with the letters compared too, the letters decide
         self.passes("A One,s1,92.99,A-,,final\n", "s1,A-,93.00\n")
 
@@ -100,6 +103,13 @@ class Compare(unittest.TestCase):
         code, out = self.run_tool(ONE, "s1,A-,91.5,B\n", head=(MINE, "NetID,Letter,Pct,letter\n"))
         self.assertEqual(code, 1, out)
         self.assertIn("more than one column", out)
+
+    def test_part_with_the_same_title_as_the_grade(self):
+        head = ("SIS Login ID,Course grade (%),Course grade (%),Final letter,Status\n", THEIRS)
+        code, out = self.run_tool("s1,12,91.5,A-,final\n", T1, head=head)
+        self.assertEqual(code, 0, out)
+        code, out = self.run_tool("s1,91.5,12,A-,final\n", T1, head=head)
+        self.assertEqual(code, 1, out)
 
 
 if __name__ == "__main__":

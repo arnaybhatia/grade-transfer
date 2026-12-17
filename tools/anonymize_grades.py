@@ -14,7 +14,7 @@ What it does to each student row:
   - row order               -> shuffled
 A number that is the same in every row (for example "Max Points") is kept.
 Canvas's "Points Possible" / "Manual Posting" rows are kept as they are.
-If no name, ID or email column is recognised, nothing is written.
+Row 1 is copied, so it must hold the column names. If it looks like a student, nothing is written.
 """
 import csv
 import io
@@ -28,11 +28,12 @@ IDENTITY_HEADERS = {
     "student", "student name", "sid", "student id", "id", "user id",
     "sis user id", "sis login id", "integration id", "login", "login id",
     "netid", "email", "e-mail", "email address", "perm", "perm number",
-    "perm #", "section", "sections",
+    "perm #", "section", "sections", "username", "user name", "student's name", "uid",
+    "first", "last", "surname", "email id", "student email", "sis login", "sis id",
 }
 # One of these words anywhere in a column name is enough.
 IDENTITY_WORDS = {"email", "e-mail", "perm", "perm#", "sid", "netid", "uid", "userid", "username", "user", "login",
-                  "name", "firstname", "lastname", "surname", "github", "discord", "phone"}
+                  "name", "firstname", "lastname", "surname", "github", "discord", "phone", "middle", "initial", "initials"}
 KEEP_ROWS = ("points possible", "manual posting")
 
 NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
@@ -82,6 +83,8 @@ def fake_column(cells):
     numbers = [c for c in filled if NUMBER.match(c)]
     times = [c for c in filled if TIME.match(c)]
     labels = [c for c in filled if c.lower() in LABELS]
+    if any(not NUMBER.match(c) and not TIME.match(c) and c.lower() not in LABELS for c in filled):
+        labels = []  # other text in the column: then "A" or "Q" may be somebody's initial, so all of its text goes
     random.shuffle(times)
     random.shuffle(labels)
 
@@ -98,7 +101,7 @@ def fake_column(cells):
             out.append(f"{value:.{decimals}f}" if decimals else str(round(value)))
         elif TIME.match(c):
             out.append(times.pop())
-        elif c.lower() in LABELS:
+        elif labels:
             out.append(labels.pop())
         else:
             out.append("TEXT")
@@ -124,6 +127,29 @@ def is_kept(row):
     return first.startswith(KEEP_ROWS) or (not first and bool(filled) and all(c.startswith(KEEP_ROWS) for c in filled))
 
 
+def row_1_problem(header, body):
+    """Why row 1 may be a student instead of the column names, or None. Row 1 is copied, so a doubt stops the run."""
+    filled = [h.strip() for h in header if h.strip()]
+    for h in filled:
+        if "@" in h or NUMBER.match(h) or TIME.match(h):
+            return "row 1 holds an email address, a number or a time, so it looks like a student."
+    for col, h in enumerate(header):
+        if h.strip() and any(r[col].strip().lower() == h.strip().lower() for r in body):
+            return "a cell of row 1 appears again further down in the same column, so it looks like a student."
+    # The whole cell has to be a known column name. A word in it is not enough: "Sid Lee" is a person.
+    known = []
+    for col, h in enumerate(header):
+        if h.strip().lower() not in IDENTITY_HEADERS:
+            continue
+        cells = [r[col] for r in body if r[col].strip()]
+        if h.strip().lower() == "sid" and 2 * sum(any(ch.isdigit() for ch in c) for c in cells) <= len(cells):
+            continue  # Sid is a first name too; a column of student IDs has digits in it
+        known.append(h)
+    if not known:
+        return "no column in row 1 is called Name, SID, Email or the like."
+    return None
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit('usage: python anonymize_grades.py "path\\to\\export.csv"')
@@ -139,11 +165,10 @@ def main():
     width = len(header)
     body = [(r + [""] * width)[:width] for r in rows[1:] if any(c.strip() for c in r)]
 
-    if not any(is_identity(h) for h in header):
-        sys.exit("Nothing was written: no name, ID or email column was recognised in row 1.\n"
-                 "Row 1 must hold the column names. If it does, rename the column that identifies students to Name or SID.")
-    if any("@" in h for h in header):
-        sys.exit("Nothing was written: row 1 holds an email address, so it looks like a student and not the column names.")
+    problem = row_1_problem(header, body)
+    if problem:
+        sys.exit(f"Nothing was written: {problem}\n"
+                 "Row 1 must hold the column names. If it does, rename the column that identifies students to Name or Student ID.")
 
     kept = [r for r in body if is_kept(r)]
     students = [r for r in body if not is_kept(r)]
