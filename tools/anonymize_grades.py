@@ -9,13 +9,15 @@ What it does to each student row:
   - identity columns (name, SID, email, perm, login, section...) -> made-up values
   - numbers (scores)        -> random numbers between 0 and that column's highest value
   - dates / lateness        -> shuffled between rows
-  - short labels (Graded..) -> shuffled between rows
-  - any other free text     -> the word TEXT
+  - known labels (Graded, Missing, EX, letter grades...) -> shuffled between rows
+  - any other text          -> the word TEXT, even if only one student has it
   - row order               -> shuffled
-Columns where every row has the same value (for example "Max Points") are kept.
+A number that is the same in every row (for example "Max Points") is kept.
 Canvas's "Points Possible" / "Manual Posting" rows are kept as they are.
+If no name, ID or email column is recognised, nothing is written.
 """
 import csv
+import io
 import random
 import re
 import sys
@@ -28,7 +30,9 @@ IDENTITY_HEADERS = {
     "netid", "email", "e-mail", "email address", "perm", "perm number",
     "perm #", "section", "sections",
 }
-IDENTITY_WORDS = {"email", "e-mail", "perm", "sid", "netid"}
+# One of these words anywhere in a column name is enough.
+IDENTITY_WORDS = {"email", "e-mail", "perm", "perm#", "sid", "netid", "uid", "userid", "username", "user", "login",
+                  "name", "firstname", "lastname", "surname", "github", "discord", "phone"}
 KEEP_ROWS = ("points possible", "manual posting")
 
 NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
@@ -36,8 +40,13 @@ TIME = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?( ?[-+]\d{2}:?\d{2}| ?[A-Z]{1,4})?"
     r"|\d+:\d{2}:\d{2})$"
 )
-MAX_LABELS = 10
-MAX_LABEL_LEN = 16
+# The only text that is ever copied from a student row. Anything else could be a name or a comment.
+LABELS = {
+    "graded", "ungraded", "missing", "submitted", "not submitted", "late", "on time", "excused", "ex", "mi",
+    "yes", "no", "y", "n", "true", "false", "x", "n/a", "na", "-", "--", "\u2014", "present", "absent",
+    "pass", "fail", "p", "np", "s", "u", "i", "w", "complete", "incomplete",
+    "a+", "a", "a-", "b+", "b", "b-", "c+", "c", "c-", "d+", "d", "d-", "f",
+}
 
 
 def is_identity(header):
@@ -65,16 +74,14 @@ def fake_identity(header, n, real, section_map):
 
 
 def fake_column(cells):
-    """Return (new cells, True if free text was blanked)."""
+    """Return (new cells, True if text was blanked)."""
     filled = [c.strip() for c in cells if c.strip()]
-    if len(set(filled)) <= 1:
-        return list(cells), False  # constant column, not per-student data
+    if len(filled) == len(cells) > 1 and len(set(filled)) == 1 and NUMBER.match(filled[0]):
+        return list(cells), False  # the same number for everyone, such as "Max Points"
 
     numbers = [c for c in filled if NUMBER.match(c)]
     times = [c for c in filled if TIME.match(c)]
-    labels = [c for c in filled if not NUMBER.match(c) and not TIME.match(c)]
-    # Only short, repeated-looking labels survive; anything sentence-like is blanked.
-    keep_labels = len(set(labels)) <= MAX_LABELS and all(len(c) <= MAX_LABEL_LEN for c in labels)
+    labels = [c for c in filled if c.lower() in LABELS]
     random.shuffle(times)
     random.shuffle(labels)
 
@@ -91,12 +98,30 @@ def fake_column(cells):
             out.append(f"{value:.{decimals}f}" if decimals else str(round(value)))
         elif TIME.match(c):
             out.append(times.pop())
-        elif keep_labels:
+        elif c.lower() in LABELS:
             out.append(labels.pop())
         else:
             out.append("TEXT")
             blanked = True
     return out, blanked
+
+
+def open_rows(path):
+    """Rows of a CSV saved as UTF-8, or in the Western encoding Excel on Windows uses."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+def is_kept(row):
+    """Canvas's own rows under the column names. They hold no student."""
+    first = row[0].strip().lower()
+    filled = [c.strip().lower() for c in row if c.strip()]
+    return first.startswith(KEEP_ROWS) or (not first and bool(filled) and all(c.startswith(KEEP_ROWS) for c in filled))
 
 
 def main():
@@ -107,16 +132,21 @@ def main():
         sys.exit("This only reads .csv files. In Excel or Sheets: File > Save As / Download > CSV.")
     dst = src.with_name(src.stem + ".FAKE.csv")
 
-    with open(src, newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.reader(f))
+    rows = open_rows(src)
     if len(rows) < 2:
         sys.exit("The file has no data rows.")
     header = rows[0]
     width = len(header)
     body = [(r + [""] * width)[:width] for r in rows[1:] if any(c.strip() for c in r)]
 
-    kept = [r for r in body if r[0].strip().lower().startswith(KEEP_ROWS)]
-    students = [r for r in body if not r[0].strip().lower().startswith(KEEP_ROWS)]
+    if not any(is_identity(h) for h in header):
+        sys.exit("Nothing was written: no name, ID or email column was recognised in row 1.\n"
+                 "Row 1 must hold the column names. If it does, rename the column that identifies students to Name or SID.")
+    if any("@" in h for h in header):
+        sys.exit("Nothing was written: row 1 holds an email address, so it looks like a student and not the column names.")
+
+    kept = [r for r in body if is_kept(r)]
+    students = [r for r in body if not is_kept(r)]
     random.shuffle(students)
 
     identity_cols, text_cols = [], []
@@ -140,11 +170,9 @@ def main():
         writer.writerows(students)
 
     print(f"Student rows: {len(students)}   Columns: {width}")
-    print("Replaced with made-up identities:", ", ".join(identity_cols) or "NONE FOUND")
+    print("Replaced with made-up identities:", ", ".join(identity_cols))
     if text_cols:
-        print("Free text replaced with TEXT:", ", ".join(text_cols))
-    if not identity_cols:
-        print("WARNING: no name/ID/email column was recognised. Do not share the output.")
+        print("Text replaced with TEXT:", ", ".join(text_cols))
     print(f"Wrote: {dst}")
     print("Open it and look it over before you share it.")
 

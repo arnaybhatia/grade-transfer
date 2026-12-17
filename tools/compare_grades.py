@@ -16,17 +16,33 @@ Students are paired on an ID column (case and surrounding spaces do not matter).
 Letters must be identical. Percentages may differ by --tolerance (default 0.01).
 The exit code is 0 only when every student was compared and everything agrees. It is 1
 when anything differs, and also when the check proves nothing: the results file is NOT
-FINAL, an ID appears twice, a student has no ID, or there is nothing to compare.
+FINAL (or does not say), an ID appears twice, a student has no ID, or there is nothing to
+compare.
+
+Percentages are compared with "Course grade (%)", the grade before bonus. If your sheet
+holds the grade with bonus points, add --mine-percent "Course grade with bonus (%)".
 """
 import argparse
 import csv
+import io
 import math
+import os
 import sys
 
 
+def open_rows(path):
+    """Rows of a CSV saved as UTF-8, or in the Western encoding Excel on Windows uses."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
 def read(path, header_row):
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.reader(f))
+    rows = open_rows(path)
     if len(rows) < header_row:
         sys.exit(f"{path}: has no row {header_row}")
     head = [h.strip() for h in rows[header_row - 1]]
@@ -39,6 +55,8 @@ def column(head, name, path):
     low = [h.lower() for h in head]
     if name.strip().lower() not in low:
         sys.exit(f"{path}: no column called \"{name}\". Columns are: {', '.join(h for h in head if h)}")
+    if low.count(name.strip().lower()) > 1:
+        sys.exit(f"{path}: more than one column is called \"{name}\". Rename one, so it is clear which is compared.")
     return low.index(name.strip().lower())
 
 
@@ -104,8 +122,12 @@ def main():
     mine = table(sent, mi, "the results file")
     theirs = table(trows, ti, "your sheet")
 
-    if status is not None and any(cell(r, status).upper().startswith("NOT FINAL") for r in sent):
+    if status is None:
+        doubt('the results file has no "Status" column, so it cannot show that the grades are final. Use "Download as CSV", or add Status to your own export.')
+    elif any(cell(r, status).upper().startswith("NOT FINAL") for r in sent):
         doubt("the results file says NOT FINAL: questions were still open when it was downloaded.")
+    elif "not_final" in os.path.basename(a.mine).lower():
+        doubt("the name of the results file says NOT_FINAL: questions were still open when it was downloaded.")
     no_id = sum(1 for r in sent if not cell(r, mi))
     if no_id:
         doubt(f"{no_id} student(s) in the results file have no ID, so they were not compared.")
@@ -141,11 +163,17 @@ def main():
                            + (", no number in either to compare" if x is None and y is None else ""))
             elif abs(x - y * scale) > a.tolerance + 1e-9:
                 why.append(f"percent {x:g} here, {y * scale:g} in your sheet (off by {x - y * scale:+.4g})")
+            elif tl is None and math.floor(2 * x + 1e-9) != math.floor(2 * y * scale + 1e-9):
+                # 92.99 and 93 are within the tolerance but can be two different letters
+                why.append(f"percent {x:g} here, {y * scale:g} in your sheet: close, but on two sides of a possible cutoff")
         if why:
             diffs.append((k, why))
 
     if not both:
         doubt("no student is in both files, so nothing was compared. Check the ID columns.")
+    print("Compared: " + ", ".join(
+        ([f'letter ("{a.mine_letter}" with "{a.their_letter}")'] if tl is not None else []) +
+        ([f'percent ("{a.mine_percent}" with "{a.their_percent}")'] if tp is not None else [])))
     print(f"Students in both files: {len(both)}")
     print(f"Agree: {len(both) - len(diffs)}    Differ: {len(diffs)}")
     if only_mine:
@@ -161,6 +189,8 @@ def main():
         print("The two files do not fully agree. Look at each line above before uploading.")
     elif doubts:
         print("NOT CONFIRMED: no difference was found, but this check does not count until every WARNING above is fixed.")
+    elif tl is None:
+        print("The percentages agree. Letters were NOT compared: add --their-letter to check them too.")
     else:
         print("Everything agrees.")
     sys.exit(0 if same and not doubts else 1)

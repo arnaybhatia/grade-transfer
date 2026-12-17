@@ -9,8 +9,8 @@ src = root / "src"
 page = (src / "shell.html").read_text(encoding="utf-8")
 for mark, name in (("/*__CSS__*/", "style.css"), ("/*__ENGINE__*/", "engine.js"), ("/*__APP__*/", "app.js")):
     text = (src / name).read_text(encoding="utf-8")
-    # A script block ends at "</script" and a style block at "</style" followed by ">" or a space.
-    closer = "</style>" if name.endswith(".css") else "</script"
+    # A script block ends at "</script" and a style block at "</style".
+    closer = "</style" if name.endswith(".css") else "</script"
     if closer in text.lower():
         raise SystemExit(f"{name} contains {closer!r}, which would end its block early and break the page")
     if page.count(mark) != 1:

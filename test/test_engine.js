@@ -1336,17 +1336,17 @@ test('review 4.1: a second row for one student, while another student has no row
   assert.deepStrictEqual(blocksOf(GB.compute(st)), ['dup:s1']);
   st.scheme.slots[0].dupPolicy = 'max';
   let r = GB.compute(st);
-  assert.deepStrictEqual(warnsOf(r), ['missing:s1:1:1'], 'Jane getting 0 is not just a note');
+  assert.deepStrictEqual(warnsOf(r).sort(), ['duprows:s1', 'missing:s1:1:1'], 'Jane getting 0 is not just a note');
   assert.ok(/second row/.test(r.issues.find(i => i.key === 'missing:s1:1:1').title));
   assert.ok(!r.ready);
-  yes(st, 'missing:s1:1:1');
+  yes(st, 'missing:s1:1:1'); yes(st, 'duprows:s1');
   assert.ok(GB.compute(st).ready);
   // a sign-in list, where rows are counted, is different: several sign-ins per student are normal
   const jam = bonusState([['Name', 'when'], ['One S', 'mon'], ['One S', 'tue']], { type: 'count' });
   assert.deepStrictEqual(warnsOf(GB.compute(jam)), []);
   // nobody missing: a duplicate is only the usual "which row counts" question
   const all = tiny([part('HW', 'hw', 100, 100)], [['Login', 'hw'], ['jsmith', '91'], ['jsmith', '88'], ['apoe', '75'], ['jsmith2', '60']], CANVAS3);
-  all.scheme.slots[0].dupPolicy = 'max';
+  all.scheme.slots[0].dupPolicy = 'max'; yes(all, 'duprows:s1');
   assert.ok(GB.compute(all).ready);
 });
 
@@ -2520,6 +2520,40 @@ function classN(n, handouts, rules, hw) {
   st.scheme.export = [{ name: 'Final', kind: 'finalLetter', isNew: true }]; st.scheme.acks['eletter:final'] = true;
   return st;
 }
+/* ---------- v1.7.9: whole-repo review ---------- */
+test('the answer about duplicate rows belongs to the students and rows it was given for', () => {
+  const mk = () => tiny([part('HW', 'hw', 100, 10)], [['Login', 'hw'], ['jsmith', '4'], ['jsmith', '6'], ['apoe', '3'], ['apoe', '5'], ['jsmith2', '9']], CANVAS3);
+  const at = login => mk().roster.students.find(s => s.ids.sisLoginId === login).i;
+  const john = at('jsmith'), ann = at('apoe');
+  // Ann is left out while the question is answered for John, and put back afterwards
+  let st = mk(); st.excluded[ann] = true;
+  st.scheme.export = [{ name: 'HW', kind: 'component', comp: 'HW', outOf: 10, isNew: true }];
+  st.scheme.slots[0].dupPolicy = 'sum'; yesAll(st);
+  let r = GB.compute(st); assert.ok(r.ready); close(r.students[john].percent, 100);
+  delete st.excluded[ann];
+  r = GB.compute(st);
+  assert.strictEqual(r.ready, false, 'Ann having two rows was never asked about'); assert.deepStrictEqual(warnsOf(r), ['duprows:s1']);
+  assert.strictEqual((r.readyColumns || []).length, 0, 'the column waits for the answer');
+  const is = r.issues.find(i => i.key === 'duprows:s1');
+  assert.deepStrictEqual(is.students.slice().sort(), [john, ann].sort()); assert.ok(is.detail.indexOf(st.roster.students[ann].name + ' (rows 4, 5)') >= 0, is.detail);
+  yes(st, 'duprows:s1'); assert.ok(GB.compute(st).ready);
+  // another way of counting is another answer
+  st.scheme.slots[0].dupPolicy = 'first'; assert.deepStrictEqual(warnsOf(GB.compute(st)), ['duprows:s1']);
+  // a row matched by hand to a student who already has one
+  st = tiny([part('HW', 'hw', 100, 10)], [['Login', 'hw'], ['jsmith', '4'], ['jsmith', '6'], ['apoe', '3'], ['zzz', '5'], ['jsmith2', '9']], CANVAS3);
+  st.scheme.slots[0].dupPolicy = 'sum'; st.files.s1.manual[3] = -1; yesAll(st); assert.ok(GB.compute(st).ready);
+  st.files.s1.manual[3] = ann; assert.deepStrictEqual(warnsOf(GB.compute(st)), ['duprows:s1']);
+  // replacing the file forgets the confirmation together with the choice; a setup never carries it, saved work does
+  assert.ok(GB.readSetup(st.scheme, { keepAnswers: true }).scheme.acks['duprows:s1']);
+  assert.deepStrictEqual(GB.packSetup(st.scheme).acks, {});
+  GB.dropAnswersFor(st.scheme, 's1'); assert.ok(!('duprows:s1' in st.scheme.acks)); assert.strictEqual(st.scheme.slots[0].dupPolicy, null);
+});
+test('students without a row in a bonus sheet are listed in a note that offers no way to drop them', () => {
+  const st = bonusState([['Name', 'Points'], ['One S', '3']], { type: 'lookup', valueHeader: 'Points' });
+  const is = GB.compute(st).issues.find(i => i.key.indexOf('missing:') === 0);
+  assert.ok(is, 'the note is there'); assert.strictEqual(is.level, 'info'); assert.strictEqual(is.graded, false); assert.ok(/get no bonus from it/.test(is.title), is.title); assert.ok(is.students.length >= 1);
+});
+
 test('custom rules: a part of an amount is judged over the students whose amount goes through it', () => {
   // handouts 0..30 over 80 students; four of them have exactly 1
   const h80 = i => (i <= 1 ? 0 : i <= 5 ? 1 : 2 + (i * 11) % 29);

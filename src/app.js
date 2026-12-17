@@ -152,7 +152,7 @@
     if (!f) return 0;
     // exactly what GB.dropAnswersFor would forget, worked out on a copy
     const copy = JSON.parse(JSON.stringify({ acks: S.scheme.acks || {}, slots: S.scheme.slots, components: S.scheme.components, bonus: S.scheme.bonus }));
-    const before = Object.keys(copy.acks).length, hadDup = !!(slotOf(id) && slotOf(id).dupPolicy);
+    const before = Object.keys(copy.acks).length, hadDup = !!(slotOf(id) && slotOf(id).dupPolicy) && !copy.acks['duprows:' + id];      // the choice and its confirmation are one decision
     GB.dropAnswersFor(copy, id);
     return Object.keys(f.manual || {}).length + (before - Object.keys(copy.acks).length) + (hadDup ? 1 : 0);
   }
@@ -1470,7 +1470,7 @@
       const cols = S.res.readyColumns || [];
       if (!cols.length) return;
       const mapped = S.scheme.export.filter(e => e.kind && e.kind !== 'none').length;
-      download('canvas_upload_' + (cols.length < mapped ? 'PARTIAL_' : '') + today() + '.csv', (S.rosterBom ? '\ufeff' : '') + GB.buildCanvasCSV(stateForEngine(), S.res, cols).csv);
+      download('canvas_upload_' + (cols.length < mapped ? 'PARTIAL_' : S.res.ready ? '' : 'NOT_FINAL_') + today() + '.csv', (S.rosterBom ? '\ufeff' : '') + GB.buildCanvasCSV(stateForEngine(), S.res, cols).csv);
     },
     dlResults: () => download('grade_results_' + (S.res.ready ? '' : 'NOT_FINAL_') + today() + '.csv', GB.buildResultsCSV(stateForEngine(), S.res)),
     dlExcel: () => download('grade_results_' + (S.res.ready ? '' : 'NOT_FINAL_') + today() + '.xlsx', GB.buildXlsx(GB.buildResultsWorkbook(stateForEngine(), S.res, new Date().toLocaleString())),
@@ -1615,6 +1615,14 @@
       if ('num' in el.dataset) { const t = String(v).trim(), x = GB.num(t); v = t === '' ? ('null' in el.dataset ? null : '') : (x == null || isNaN(x) ? t : x); }
       else if ('null' in el.dataset && v === '') v = null;
       setPath(el.dataset.set, v);
+      const dup = /^scheme\.slots\.(\d+)\.dupPolicy$/.exec(el.dataset.set);
+      if (dup) {
+        // choosing is the answer for the students listed right now; a different set of students asks again
+        const key = 'duprows:' + S.scheme.slots[Number(dup[1])].id;
+        delete S.scheme.acks[key];
+        const is = GB.compute(stateForEngine()).issues.find(i => i.key === key);
+        if (is) S.scheme.acks[key] = GB.ackValue(is);
+      }
       if (/^scheme\.slots\.\d+\.label$/.test(el.dataset.set) || /\.name$/.test(el.dataset.set)) { /* labels only */ }
       refreshSoon();
     }

@@ -3,7 +3,7 @@
   'use strict';
   const GB = {};
   const EPS = 1e-9;
-  GB.VERSION = '1.7.8';       // shown in the page and written into saved files
+  GB.VERSION = '1.7.9';       // shown in the page and written into saved files
   GB.FILE_FORMAT = 1;         // format of setup and work files. See the compatibility rule near readSetup.
   /** A plain lookup table with no inherited keys, so a column called "constructor" is just a column. */
   const dict = () => Object.create(null);
@@ -1155,6 +1155,8 @@
           { slot: slot.id, students: missingActive, second, graded: !!usedGraded[slot.id], sig: [missingActive, nobody, second] });
         else if (usedGraded[slot.id]) add('info', 'files', 'missing:' + slot.id, missingActive.length + ' student(s) have no row in "' + slot.label + '" and are counted as 0',
           'Their scores from this file are 0. If they are not really in the class, leave them out of the upload instead.', { slot: slot.id, students: missingActive, graded: true });
+        else add('info', 'files', 'missing:' + slot.id, missingActive.length + ' student(s) have no row in "' + slot.label + '" and get no bonus from it',
+          'That is normal for a sheet that only lists the students who earned something.', { slot: slot.id, students: missingActive, graded: false });
       }
       if (used && slot.keyField !== 'name') {
         const H = headers.map(h => h.trim().toLowerCase());
@@ -1193,6 +1195,15 @@
       const needsDupPolicy = usedGraded[slot.id] || sc.bonus.items.some(b => b.slot === slot.id && b.type !== 'count');
       if (dupActive.length && needsDupPolicy && !slot.dupPolicy) add('block', 'files', 'dup:' + slot.id, dupActive.length + ' student(s) appear more than once in "' + slot.label + '"',
         'Choose which row counts: the first, the last, the highest score, or the rows added together.', { slot: slot.id, students: dupActive });
+      else if (dupActive.length && needsDupPolicy) {
+        // The choice was made for the students and rows that were there at the time. A student who turns up with
+        // several rows later (put back into the upload, matched by hand, saved by an older version) needs a new look.
+        const how = { first: 'The first row', last: 'The last row', max: 'The highest value in each column', sum: 'The sum of the rows' }[slot.dupPolicy];
+        const who = dupActive.map(i => [i, lk.rowsByStudent.get(i)]);
+        add('warn', 'files', 'duprows:' + slot.id, how + ' is used for ' + dupActive.length + ' student(s) who appear more than once in "' + slot.label + '"',
+          'These students: ' + who.slice(0, 8).map(x => roster.students[x[0]].name + ' (rows ' + x[1].map(r => f.table.rowNos[r]).join(', ') + ')').join('; ') + (who.length > 8 ? '; and ' + (who.length - 8) + ' more' : '') +
+          '. Check that this is right for each of them, or choose another way under "Students listed more than once".', { slot: slot.id, students: dupActive, sig: [slot.dupPolicy, who] });
+      }
     });
 
     /* ---- cell access with duplicate policy ---- */
@@ -2656,7 +2667,7 @@
     const bonus = ((scheme.bonus && scheme.bonus.items) || []).filter(b => b.slot === slotId).map(b => b.id);
     Object.keys(acks).forEach(k => {
       const seg = k.split(':');
-      const about = (['bad', 'missing', 'loose', 'pct', 'wide', 'absent', 'namediff'].indexOf(seg[0]) >= 0 && seg[1] === slotId) ||
+      const about = (['bad', 'missing', 'loose', 'pct', 'wide', 'absent', 'namediff', 'duprows'].indexOf(seg[0]) >= 0 && seg[1] === slotId) ||
         (['neg', 'overcell', 'dupcol', 'maxvaries', 'crange', 'dropmix', 'maxdiff', 'denomdiff', 'allblank', 'versions', 'fewscores'].indexOf(seg[0]) >= 0 && parts.indexOf(seg[1]) >= 0) ||
         (['bneg', 'bover'].indexOf(seg[0]) >= 0 && bonus.indexOf(seg[1]) >= 0) ||
         seg[0].indexOf('crule-') === 0;          // what a rule does to the class was confirmed for the old file's numbers

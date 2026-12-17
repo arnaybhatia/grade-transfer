@@ -85,7 +85,7 @@ You do not need everything before you can use it. If the final exam has not happ
 - If nothing will ever come for a file (a bonus sheet nobody signed), choose **Count it as 0** instead. For a file that grades come from, that choice gives every student a 0 that looks final, so it has to be confirmed. Either choice can be undone, and neither matters once the file is added.
 - **Review** shows the grade so far: the available parts re-scaled to 100, with how much of the grade that covers. No letter is given until the grade is complete.
 - An open question only holds up the columns it affects. An unanswered bonus question does not block the homework column. A question on the Letter grades step holds the letter columns and the course percentage, because the written percentage depends on the rounding rule and the cutoffs.
-- A file downloaded while something is still open says so in its name: `canvas_upload_PARTIAL_...` and `grade_results_NOT_FINAL_...`.
+- A file downloaded while something is still open says so in its name: `canvas_upload_PARTIAL_...` when columns are missing from it, `canvas_upload_NOT_FINAL_...` when every column is there but a question is still open, and `grade_results_NOT_FINAL_...`.
 
 ## Bad or tampered data
 
@@ -95,7 +95,7 @@ Files are treated as text and numbers, never as instructions:
 - **Settings you type are plain decimal numbers too.** A weight, cutoff, maximum or "Drop the lowest" typed as `0x10`, `8,5` or a word is refused, not interpreted.
 - **Only finite plain numbers are scores.** `1e999`, `Infinity`, `1,000` and `0x64` are all rejected instead of guessed at. The one other form that is understood is a plain percentage such as `85%`, which means 85% of what the column is out of and always has to be confirmed.
 - **Suspicious numbers need a yes.** A negative score, a score above what its column is out of, negative bonus, a formula result outside 0 to 100%, or two columns with the same name must each be confirmed before the download unlocks.
-- **A yes belongs to one situation.** Every confirmation is stored together with exactly what it was about: which students, which cells, which numbers. If any of that changes, the question comes back, even when the count is the same as before. Replace, remove or re-match a file and every answer given about it is forgotten, including which of a student's duplicate rows counts and which row holds the column names. A setup file never carries answers, only rules. When replacing or re-matching a file would throw away hand matches or confirmed questions, the page asks first.
+- **A yes belongs to one situation.** Every confirmation is stored together with exactly what it was about: which students, which cells, which numbers. If any of that changes, the question comes back, even when the count is the same as before. Replace, remove or re-match a file and every answer given about it is forgotten, including which of a student's duplicate rows counts and which row holds the column names. The choice of which duplicate row counts covers the students and rows that were listed when you made it: if another student turns up with several rows, the page lists them all and asks again. A setup file never carries answers, only rules. When replacing or re-matching a file would throw away hand matches or confirmed questions, the page asks first.
 - **Names cannot inject anything.** Student names, section names, column names and file names are always shown as plain text, so HTML or script in them does nothing. Names that start with `=`, `+`, `-` or `@` are flagged, and the results file writes them with a leading apostrophe so a spreadsheet program will not run them. The Canvas file keeps those cells exactly as Canvas exported them.
 - **Formulas you type are limited.** The grade formulas accept only numbers, your parts' short names, `+ - * /` and `max`, `min`, `avg`, `sum`. They are parsed by the page, not executed as code, and are capped in length and nesting.
 - **Setup files are checked** before they are used, and a damaged one is refused.
@@ -198,7 +198,7 @@ The download is your Canvas export with data added. Every cell of the export is 
 What counts as 0:
 
 - a blank score cell, or one that only holds a dash (`-`, `--`, `—`), which is how some exports show nothing submitted
-- a Canvas student who has no row in a score file (reported as a note, or as a question to confirm when that file also has rows matching nobody). For a file that grades come from you can leave such students out of the upload instead; a bonus sheet never removes anyone from the upload
+- a Canvas student who has no row in a score file (reported as a note, or as a question to confirm when that file also has rows matching nobody). For a file that grades come from you can leave such students out of the upload instead; a bonus sheet never removes anyone from the upload, and the students without a row in it are listed in a note
 - a whole file you chose to count as 0 for now
 
 Those are written to the file as `0`, not left blank. A cell that holds something else that is not a number is never guessed at: it blocks until you fix it or confirm it as 0.
@@ -227,7 +227,7 @@ If you already work the grades out another way, compare every student before you
 python tools/compare_grades.py grade_results_2026-12-10.csv my_sheet.csv --their-id NetID --their-letter "Final Grade" --their-percent "Total %"
 ```
 
-It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It says "Everything agrees" only when every student was really compared: a results file marked `NOT FINAL`, an ID that appears twice, a student without an ID, or a grade that is missing or unreadable in both files fails the check (exit code 1). It reads the two files and prints; nothing is written or sent.
+It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It says "Everything agrees" only when every student was really compared: a results file that is marked `NOT FINAL` or has no Status column, an ID that appears twice, a student without an ID, or a grade that is missing or unreadable in both files fails the check (exit code 1). With `--their-percent` alone it says that letters were not compared, and it lists pairs such as 92.99 and 93 that are close but could be two different letters. Percentages are compared with the grade before bonus; if your sheet holds the grade with bonus points, add `--mine-percent "Course grade with bonus (%)"`. It reads the two files and prints; nothing is written or sent.
 
 ## Excel and CSV copies of the results
 
@@ -258,7 +258,7 @@ An export is never written with holes it cannot explain: if a column has no titl
 python tools/anonymize_grades.py "path/to/export.csv"
 ```
 
-It replaces names, IDs, emails and sections, randomizes scores, blanks free text, and shuffles the rows. Look the output over before sharing it.
+It replaces names, IDs, emails and sections, randomizes scores, and shuffles the rows. The only text it copies from a student row is a short list of known labels (Graded, Missing, letter grades and the like); any other text becomes `TEXT`. Submission times are real but shuffled between rows. Row 1 must hold the column names: if no name, ID or email column is recognised there, nothing is written. Look the output over before sharing it.
 
 ## Development
 
@@ -267,7 +267,8 @@ The page is built from four source files in `src/` into the single `index.html`:
 ```
 python build.py          # rebuild index.html
 node test/test_engine.js # run the engine tests
-python test/test_compare_grades.py # test the grade comparison script
+python test/test_compare_grades.py   # test the two scripts in tools/
+python test/test_anonymize_grades.py
 ```
 
 - `src/engine.js`: all parsing, matching and grading logic, plus the Excel writer. Pure functions with no browser dependencies.
