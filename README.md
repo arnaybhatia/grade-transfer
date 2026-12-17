@@ -227,7 +227,7 @@ If you already work the grades out another way, compare every student before you
 python tools/compare_grades.py grade_results_2026-12-10.csv my_sheet.csv --their-id NetID --their-letter "Final Grade" --their-percent "Total %"
 ```
 
-It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It reads the two files and prints; nothing is written or sent.
+It pairs students on the ID column and lists every student whose letter or percentage differs, and every student who is in only one of the two files. It says "Everything agrees" only when every student was really compared: a results file marked `NOT FINAL`, an ID that appears twice, a student without an ID, or a grade that is missing or unreadable in both files fails the check (exit code 1). It reads the two files and prints; nothing is written or sent.
 
 ## Excel and CSV copies of the results
 
@@ -267,6 +267,7 @@ The page is built from four source files in `src/` into the single `index.html`:
 ```
 python build.py          # rebuild index.html
 node test/test_engine.js # run the engine tests
+python test/test_compare_grades.py # test the grade comparison script
 ```
 
 - `src/engine.js`: all parsing, matching and grading logic, plus the Excel writer. Pure functions with no browser dependencies.

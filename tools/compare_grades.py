@@ -14,10 +14,13 @@ Example:
 
 Students are paired on an ID column (case and surrounding spaces do not matter).
 Letters must be identical. Percentages may differ by --tolerance (default 0.01).
-The exit code is 0 when everything agrees and 1 when anything differs.
+The exit code is 0 only when every student was compared and everything agrees. It is 1
+when anything differs, and also when the check proves nothing: the results file is NOT
+FINAL, an ID appears twice, a student has no ID, or there is nothing to compare.
 """
 import argparse
 import csv
+import math
 import sys
 
 
@@ -42,9 +45,10 @@ def column(head, name, path):
 def number(text):
     t = text.strip().rstrip("%").strip()
     try:
-        return float(t)
+        v = float(t)
     except ValueError:
         return None
+    return v if math.isfinite(v) else None
 
 
 def main():
@@ -76,6 +80,12 @@ def main():
     def cell(row, i):
         return row[i].strip() if i is not None and i < len(row) else ""
 
+    doubts = []  # reasons why "everything agrees" would not be a safe answer
+
+    def doubt(text):
+        doubts.append(text)
+        print(f"WARNING: {text}")
+
     def table(rows, idc, what):
         out, twice = {}, []
         for r in rows:
@@ -86,14 +96,23 @@ def main():
                 twice.append(k)
             out[k] = r
         if twice:
-            print(f"WARNING: {len(twice)} ID(s) appear more than once in {what}; the last row is used: {', '.join(sorted(set(twice))[:10])}")
+            ids = sorted(set(twice))
+            doubt(f"{len(ids)} ID(s) appear more than once in {what}; only the last row of each is compared: {', '.join(ids[:10])}{' ...' if len(ids) > 10 else ''}")
         return out
 
-    mine = table([r for r in mrows if not (left_out is not None and cell(r, left_out).lower() == "yes")], mi, "the results file")
+    sent = [r for r in mrows if not (left_out is not None and cell(r, left_out).lower() == "yes")]
+    mine = table(sent, mi, "the results file")
     theirs = table(trows, ti, "your sheet")
 
-    if status is not None and any(cell(r, status).upper().startswith("NOT FINAL") for r in mine.values()):
-        print("WARNING: the results file says NOT FINAL: questions were still open when it was downloaded.")
+    if status is not None and any(cell(r, status).upper().startswith("NOT FINAL") for r in sent):
+        doubt("the results file says NOT FINAL: questions were still open when it was downloaded.")
+    no_id = sum(1 for r in sent if not cell(r, mi))
+    if no_id:
+        doubt(f"{no_id} student(s) in the results file have no ID, so they were not compared.")
+    no_id = sum(1 for r in trows if not cell(r, ti))
+    if no_id:
+        # often an average or a notes row; a real student missing here shows up as "only in the results file"
+        print(f"Note: {no_id} row(s) of your sheet have no ID and were skipped.")
 
     # your sheet may hold 0.87 where the results file holds 87
     scale = 1.0
@@ -111,18 +130,22 @@ def main():
     for k in both:
         m, t = mine[k], theirs[k]
         why = []
-        if tl is not None and cell(m, ml) != cell(t, tl):
+        if tl is not None and not cell(m, ml) and not cell(t, tl):
+            why.append("no letter in either file, nothing to compare")
+        elif tl is not None and cell(m, ml) != cell(t, tl):
             why.append(f"letter {cell(m, ml) or '(blank)'} here, {cell(t, tl) or '(blank)'} in your sheet")
         if tp is not None:
             x, y = number(cell(m, mp)), number(cell(t, tp))
             if x is None or y is None:
-                if not (x is None and y is None):
-                    why.append(f"percent {cell(m, mp) or '(blank)'} here, {cell(t, tp) or '(blank)'} in your sheet")
+                why.append(f"percent {cell(m, mp) or '(blank)'} here, {cell(t, tp) or '(blank)'} in your sheet"
+                           + (", no number in either to compare" if x is None and y is None else ""))
             elif abs(x - y * scale) > a.tolerance + 1e-9:
                 why.append(f"percent {x:g} here, {y * scale:g} in your sheet (off by {x - y * scale:+.4g})")
         if why:
             diffs.append((k, why))
 
+    if not both:
+        doubt("no student is in both files, so nothing was compared. Check the ID columns.")
     print(f"Students in both files: {len(both)}")
     print(f"Agree: {len(both) - len(diffs)}    Differ: {len(diffs)}")
     if only_mine:
@@ -133,9 +156,14 @@ def main():
         print(f"  {k}: " + "; ".join(why))
     if len(diffs) > 200:
         print(f"  ... and {len(diffs) - 200} more")
-    clean = not diffs and not only_mine and not only_theirs
-    print("Everything agrees." if clean else "The two files do not fully agree. Look at each line above before uploading.")
-    sys.exit(0 if clean else 1)
+    same = not diffs and not only_mine and not only_theirs
+    if not same:
+        print("The two files do not fully agree. Look at each line above before uploading.")
+    elif doubts:
+        print("NOT CONFIRMED: no difference was found, but this check does not count until every WARNING above is fixed.")
+    else:
+        print("Everything agrees.")
+    sys.exit(0 if same and not doubts else 1)
 
 
 if __name__ == "__main__":
